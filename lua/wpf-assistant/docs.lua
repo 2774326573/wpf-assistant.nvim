@@ -440,7 +440,7 @@ function M.pick()
   end
   vim.ui.select(labels, { prompt = "生成哪种文档：" }, function(_, index)
     if index then
-      M.show(names[index])
+      require("wpf-assistant.async").wrap(M.show)(names[index])
     end
   end)
 end

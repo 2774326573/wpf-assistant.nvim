@@ -195,7 +195,7 @@ end
 --- 选择构建目标（解决方案或某个 .csproj），按项目根记忆
 function M.select_target()
   local root = core.project_root()
-  local candidates = core.find_by_extension(root, { "sln", "slnx", "csproj" })
+  local candidates = require("wpf-assistant.index").files(root)
   if #candidates == 0 then
     core.error(("没有找到 .sln/.slnx/.csproj（%s）"):format(root))
     return

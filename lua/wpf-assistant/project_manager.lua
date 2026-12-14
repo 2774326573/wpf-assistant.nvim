@@ -50,6 +50,7 @@ end
 
 local function run_step(args, cwd, label, quiet)
   local result = system.run_sync(args, { cwd = cwd })
+  require("wpf-assistant.index").clear()
   if not result.ok then
     if not quiet then
       local detail = vim.trim(result.stderr ~= "" and result.stderr or result.stdout)
@@ -251,7 +252,7 @@ function M.new_project_interactive()
         end
         vim.ui.select({ "是（推荐）", "否" }, { prompt = "创建解决方案 .sln 并把项目加入？" }, function(choice)
           vim.ui.select({ "是", "否" }, { prompt = "同时创建 xUnit 测试项目？" }, function(with_tests)
-            M.new_project(name, template_name, {
+            require("wpf-assistant.async").wrap(M.new_project)(name, template_name, {
               dir = dir,
               solution = choice == "是（推荐）",
               tests = with_tests == "是",
@@ -288,20 +289,23 @@ end
 
 function M.open_project_interactive()
   local root = core.project_root()
-  local files = core.find_by_extension(root, { "sln", "slnx", "csproj" }, { limit = 100 })
-  if #files == 0 then
-    core.error(("当前项目里没有 .sln/.slnx/.csproj（%s）"):format(root))
-    return
-  end
-  vim.ui.select(files, {
-    prompt = "选择要打开的 .NET 项目文件：",
-    format_item = function(file)
-      return system.relpath(root, file)
-    end,
-  }, function(file)
-    if file then
-      vim.cmd("edit " .. vim.fn.fnameescape(file))
+  local buf = vim.api.nvim_get_current_buf()
+  require("wpf-assistant.index").search(root, function(files)
+    if vim.api.nvim_get_current_buf() ~= buf or core.project_root() ~= root then return end
+    if #files == 0 then
+      core.error(("当前项目里没有 .sln/.slnx/.csproj（%s）"):format(root))
+      return
     end
+    vim.ui.select(vim.list_slice(files), {
+      prompt = "选择要打开的 .NET 项目文件：",
+      format_item = function(file)
+        return system.relpath(root, file)
+      end,
+    }, function(file)
+      if file then
+        vim.cmd("edit " .. vim.fn.fnameescape(file))
+      end
+    end)
   end)
 end
 

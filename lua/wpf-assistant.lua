@@ -15,7 +15,7 @@ function M.setup(user_config)
   local cfg = config.setup(user_config)
 
   -- 把设计器路径同步到 vim.g，外部 :XamlDesigner 等命令也能用
-  config.apply_designer_global()
+  if not cfg.designer.resolve then config.apply_designer_global() end
 
   -- .xaml/.axaml 按 xml 高亮（其他配置可能已注册，重复注册无副作用）
   vim.filetype.add({ extension = { xaml = "xml", axaml = "xml" } })
@@ -39,7 +39,7 @@ function M.setup_keymaps()
 
   local map = vim.keymap.set
   local function bind(key, action, desc, modes)
-    map(modes or "n", prefix .. key, action, { silent = true, desc = "WPF: " .. desc })
+    map(modes or "n", prefix .. key, require("wpf-assistant.async").wrap(action), { silent = true, desc = "WPF: " .. desc })
   end
 
   -- 原有的最小集合，保持习惯不变

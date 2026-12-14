@@ -254,7 +254,7 @@ function M.menu()
   end
   vim.ui.select(labels, { prompt = "NuGet 包管理：" }, function(_, index)
     if index then
-      actions[index][2]()
+      require("wpf-assistant.async").wrap(actions[index][2])()
     end
   end)
 end

@@ -195,7 +195,7 @@ function M.main_menu()
       end
       local action = group.items[choice_index][2]
       if action then
-        action()
+        require("wpf-assistant.async").wrap(action)()
       end
     end)
   end)

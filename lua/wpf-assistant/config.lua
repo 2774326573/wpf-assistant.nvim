@@ -150,9 +150,9 @@ function M.designer_path()
   local config = M.get().designer or {}
 
   local explicit = {
-    vim.g.wpf_designer_exe,
-    vim.g.xaml_designer_exe,
-    config.path,
+    vim.g.wpf_designer_exe or "",
+    vim.g.xaml_designer_exe or "",
+    config.path or "",
   }
   for _, path in ipairs(explicit) do
     if type(path) == "string" and path ~= "" then
@@ -161,6 +161,8 @@ function M.designer_path()
       end
     end
   end
+
+  if config.resolve then return config.resolve() end
 
   for _, path in ipairs(config.extra_paths or {}) do
     if readable(path) then

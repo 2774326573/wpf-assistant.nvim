@@ -58,7 +58,13 @@ function M.find_by_extension(root, extensions, opts)
       return not vim.tbl_contains(skip, vim.fs.basename(dir))
     end,
   })
+  local async = require("wpf-assistant.async")
+  local started = async.active() and vim.uv.hrtime()
   for name, type_ in iterator do
+    if started and vim.uv.hrtime() - started >= 2000000 then
+      async.await(function(done) done(true) end)
+      started = vim.uv.hrtime()
+    end
     if type_ == "file" and matcher(vim.fs.basename(name)) then
       found[#found + 1] = vim.fs.joinpath(root, name)
       if #found >= limit then
@@ -95,20 +101,59 @@ function M.project_root()
   end
 
   local source = root_source()
-  return vim.fs.root(source, M.extension_matcher({ "sln", "slnx" }))
-    or vim.fs.root(source, M.extension_matcher({ "csproj" }))
-    or vim.fn.getcwd()
+  local index = require("wpf-assistant.index")
+  local cwd = vim.fn.getcwd()
+  local memo = vim.b[buffer].wpf_root_lookup
+  if memo and memo.source == source and memo.cwd == cwd and memo.version == index.version
+    and vim.uv.now() - memo.time < 15000 then return memo.root end
+  -- Walk each ancestor once, preserving solution precedence over a nearer project.
+  local dir = system.is_dir(source) and source or vim.fs.dirname(source)
+  local solution, project
+  while dir do
+    local scan = vim.uv.fs_scandir(dir)
+    while scan do
+      local name, kind = vim.uv.fs_scandir_next(scan)
+      if not name then break end
+      if kind == "file" then
+        local lower = name:lower()
+        if lower:match("%.slnx?$") then solution = dir; break end
+        if not project and lower:match("%.csproj$") then project = dir end
+      end
+    end
+    local parent = vim.fs.dirname(dir)
+    if solution or parent == dir then break end
+    dir = parent
+  end
+  local root = solution or project or cwd
+  vim.b[buffer].wpf_root_lookup = {
+    source = source, cwd = cwd, version = index.version, root = root, time = vim.uv.now(),
+  }
+  return root
 end
 
 --- 项目内所有 .csproj（已跳过 bin/obj 等目录）
 --- @return string[]
 function M.projects(root, limit)
-  return M.find_by_extension(root or M.project_root(), { "csproj" }, { limit = limit })
+  local projects = {}
+  for _, path in ipairs(require("wpf-assistant.index").files(root or M.project_root())) do
+    if path:lower():match("%.csproj$") then
+      projects[#projects+1] = path
+      if limit and #projects >= limit then break end
+    end
+  end
+  return projects
 end
 
 --- @return string|nil
 function M.solution(root)
-  return M.first_by_extension(root or M.project_root(), { "sln", "slnx" })
+  local best, depth = nil, math.huge
+  for _, path in ipairs(require("wpf-assistant.index").files(root or M.project_root())) do
+    if path:lower():match("%.slnx?$") then
+      local _, level = path:gsub("[/\\]", "")
+      if level < depth then best, depth = path, level end
+    end
+  end
+  return best
 end
 
 --- 解析 .sln（经典格式）与 .slnx（XML 格式）中登记的项目路径
@@ -150,7 +195,6 @@ end
 --- @return string|nil
 function M.startup_project(root)
   root = root or M.project_root()
-  local projects = M.projects(root)
 
   local pref = history.get_pref(root, "startup_project")
   if type(pref) == "string" and system.is_file(pref) then
@@ -165,7 +209,7 @@ function M.startup_project(root)
     end
   end
 
-  return projects[1]
+  return M.projects(root, 1)[1]
 end
 
 --- 构建目标：解决方案或单个项目

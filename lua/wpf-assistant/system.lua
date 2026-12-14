@@ -54,11 +54,22 @@ end
 --- @return { code: integer, stdout: string, stderr: string, ok: boolean }
 function M.run_sync(args, opts)
   opts = opts or {}
-  local ok, result = pcall(vim.system, args, { cwd = opts.cwd, text = true }, nil)
-  if not ok or type(result) ~= "table" then
-    return { code = -1, stdout = "", stderr = tostring(result), ok = false }
+  local async = require("wpf-assistant.async")
+  local options = { cwd = opts.cwd, text = true, timeout = opts.timeout or 120000 }
+  local function failure(err)
+    return { code = -1, stdout = "", stderr = tostring(err), ok = false }
   end
-  local waited = result:wait()
+  local waited
+  if async.active() then
+    waited = async.await(function(done)
+      local ok, err = pcall(vim.system, args, options, done)
+      if not ok then done(failure(err)) end
+    end)
+  else
+    local ok, result = pcall(vim.system, args, options)
+    if not ok then return failure(result) end
+    waited = result:wait()
+  end
   local code = waited.code or -1
   return {
     code = code,
