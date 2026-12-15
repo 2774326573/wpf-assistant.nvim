@@ -25,7 +25,7 @@ local function notify_missing()
   vim.notify(
     "WPF Assistant: 未找到独立 XAML 设计器。\n"
       .. "可用 vim.g.wpf_designer_exe / setup({ designer = { path = ... } }) 指定路径，\n"
-      .. "或把 Kaxaml 等工具加入 PATH；也可用 <leader>ww（dotnet watch）保存即热重载预览。",
+      .. "或把 Kaxaml 等工具加入 PATH；也可用 `:WpfWatch`（dotnet watch）保存即热重载预览。",
     vim.log.levels.WARN
   )
 end

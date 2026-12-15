@@ -318,6 +318,43 @@ function M.new_xaml(kind_name, name, opts)
   return xaml_path
 end
 
+--- 新建普通 C# 类（不依赖 XAML；默认落在当前缓冲区目录，否则项目根）
+--- @param name string 类名
+--- @param opts? { dir?: string, force?: boolean, open?: boolean }
+--- @return string|nil path
+function M.new_class(name, opts)
+  opts = opts or {}
+  local root = core.project_root()
+  local class = M.class_name(name)
+  local project = core.startup_project(root)
+  local dir = resolve_dir(project, {}, opts)
+  local path = vim.fs.joinpath(dir, class .. ".cs")
+  local namespace = M.namespace_for(path, project)
+
+  if system.is_file(path) and not opts.force then
+    core.warn(("文件已存在：%s"):format(system.relpath(root, path)))
+    vim.cmd("edit " .. vim.fn.fnameescape(path))
+    return path
+  end
+
+  local ok, err = system.write_file(path, templates.csharp_class(class, namespace))
+  if not ok then
+    core.error(("写入 %s 失败：%s"):format(path, tostring(err)))
+    return nil
+  end
+
+  local project_dir = project and core.project_dir(project)
+  M.register_in_project(project, {
+    { kind = "class", rel_path = project_dir and vim.fs.relpath(project_dir, path) or (class .. ".cs") },
+  })
+
+  if opts.open ~= false then
+    vim.cmd("edit " .. vim.fn.fnameescape(path))
+  end
+  core.info(("已创建 %s（命名空间 %s）"):format(system.relpath(root, path), namespace))
+  return path
+end
+
 --- 为已存在的 XAML 补一个 code-behind
 --- @return boolean
 function M.generate_code_behind(xaml_path, opts)

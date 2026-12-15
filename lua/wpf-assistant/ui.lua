@@ -98,6 +98,10 @@ function M.main_menu()
         end },
         { "构建并运行", wpf.build_and_run },
         { "运行启动项目", wpf.run },
+        { "查看运行输出（WpfOutput）", wpf.output },
+        { "重启运行中的程序（WpfRestart）", wpf.restart },
+        { "停止运行中的程序（WpfStop）", wpf.stop },
+        { "查看运行状态（WpfRunStatus）", wpf.run_status },
         { "dotnet watch（保存即重建）", wpf.watch },
         { "发布 win-x64", wpf.publish },
         { "dotnet restore", wpf.restore },
@@ -110,6 +114,7 @@ function M.main_menu()
       label = "新建 / 生成",
       items = {
         { "新建 XAML 文件…", wpf.new_xaml_interactive },
+        { "新建 C# 类…", wpf.new_class_interactive },
         { "从当前 XAML 生成 code-behind", wpf.generate_code_behind },
         { "从当前 XAML 生成 ViewModel", wpf.generate_view },
         { "新建 .NET/WPF 项目…", wpf.new_project_interactive },
@@ -163,14 +168,53 @@ function M.main_menu()
       },
     },
     {
+      label = "环境 / SDK",
+      items = {
+        { "环境诊断（WpfDoctor）", wpf.doctor },
+        { "一键安装缺失工具（WpfSetup）", function()
+          require("wpf-assistant.environment").start({ install = true })
+        end },
+        { "环境修复（WpfRepair）", function()
+          require("wpf-assistant.environment").start({ install = true, repair = true })
+        end },
+        { "列出已安装 SDK（WpfSdkList）", function()
+          require("wpf-assistant.environment").start({ list = true })
+        end },
+        { "安装指定版本 SDK…", function()
+          ui.input("SDK 版本（如 10 或 8.0.401）", "10", function(version)
+            if version and version ~= "" then
+              require("wpf-assistant.environment").start({ install = true, version = version })
+            end
+          end)
+        end },
+        { "安装状态（WpfEnvStatus）", function()
+          vim.notify(require("wpf-assistant.environment").status())
+        end },
+        { "停止环境任务（WpfSetupStop）", function()
+          if not require("wpf-assistant.environment").stop() then
+            vim.notify("WPF: 无进行中的环境任务")
+          end
+        end },
+      },
+    },
+    {
       label = "设计器 / 工具",
       items = {
         { "用设计器打开当前 XAML", function()
           require("wpf-assistant.designer").open_interactive()
         end },
+        { "编辑 / 选择 XAML 文件", wpf.edit_xaml },
+        { "控件绑定（Command / 事件 · WpfConnect）", function()
+          wpf.connect()
+        end },
+        { "切换关联文件（XAML ↔ Code-behind ↔ VM）", wpf.switch_related },
+        { "离线 WPF/.NET API 文档（WpfDocs）", function()
+          wpf.docs()
+        end },
+        { "重建离线文档索引（WpfDocsRebuild）", wpf.docs_rebuild },
         { "最近任务（重跑）", wpf.show_history },
-        { "环境诊断（WpfDoctor）", wpf.doctor },
         { "帮助", wpf.show_help },
+        { "命令速查", wpf.show_commands },
       },
     },
   }

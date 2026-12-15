@@ -84,10 +84,22 @@ function M.clients(bufnr)
   return names
 end
 
---- OmniSharp/roslyn 需要的还原产物
+--- OmniSharp/roslyn 需要的还原产物（兼容传统 obj/ 与 .NET 8+ Artifacts 布局）
 function M.assets_path(project)
   if not project then
     return nil
+  end
+  local artifacts = core.artifacts_root(project)
+  if artifacts then
+    local artifacts_assets = vim.fs.joinpath(artifacts, "obj", core.project_name(project), "project.assets.json")
+    if system.is_file(artifacts_assets) then
+      return artifacts_assets
+    end
+    local traditional = vim.fs.joinpath(vim.fs.dirname(project), "obj", "project.assets.json")
+    if system.is_file(traditional) then
+      return traditional
+    end
+    return artifacts_assets
   end
   return vim.fs.joinpath(vim.fs.dirname(project), "obj", "project.assets.json")
 end
@@ -120,9 +132,7 @@ function M.ensure_assets(project, opts)
     M.restore()
     return false
   end
-  core.warn(
-    ("尚未还原依赖（缺少 obj/project.assets.json）——语言服务器可能无法解析工程；运行 `:WpfRestore` 或 <leader>wR")
-  )
+  core.warn("尚未还原依赖（缺少 project.assets.json）——语言服务器可能无法解析工程；运行 `:WpfRestore` 或 `:WpfLspRestore`")
   return false
 end
 

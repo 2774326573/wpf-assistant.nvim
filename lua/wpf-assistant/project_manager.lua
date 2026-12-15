@@ -214,6 +214,7 @@ function M.new_project(name, template_name, opts)
   if sln then
     history.set_pref(root, "build_target", sln)
   end
+  history.record_project(root)
 
   core.info(("项目已创建：%s%s"):format(root, sln and ("（解决方案 " .. vim.fs.basename(sln) .. "）") or ""))
   if #extras > 0 then
@@ -264,49 +265,406 @@ function M.new_project_interactive()
   end)
 end
 
---- 打开项目/解决方案
---- @param path? string 目录或文件
-function M.open_project(path)
-  path = path and vim.fn.expand(path) or nil
-  if not path or path == "" then
-    path = core.project_root()
+local uv = vim.uv or vim.loop
+local active_discovery_cancel = nil
+local discovery_cache = {}
+M._current_project = nil
+
+local ignored_scan_dirs = {
+  [".git"] = true,
+  [".hg"] = true,
+  [".svn"] = true,
+  [".idea"] = true,
+  [".vs"] = true,
+  [".vscode"] = true,
+  [".zcode"] = true,
+  ["build"] = true,
+  ["out"] = true,
+  ["bin"] = true,
+  ["obj"] = true,
+  ["debug"] = true,
+  ["release"] = true,
+  ["node_modules"] = true,
+  ["packages"] = true,
+  ["testresults"] = true,
+  [".venv"] = true,
+  ["venv"] = true,
+  ["3rdparty"] = true,
+  ["third_party"] = true,
+  ["vendor"] = true,
+  [".cache"] = true,
+}
+
+local function normalize_dir(path)
+  if type(path) ~= "string" or path == "" then
+    return nil
   end
-  if system.is_dir(path) then
-    local sln = core.solution(path)
-    local target = sln or core.startup_project(path) or core.first_by_extension(path, { "csproj" })
-    if not target then
-      core.error(("目录里没有 .sln/.csproj：%s"):format(path))
-      return
-    end
-    path = target
+  local absolute = vim.fs.normalize(vim.fn.fnamemodify(vim.fn.expand(path), ":p"))
+  if absolute ~= "/" and not absolute:match("^%a:/$") then
+    absolute = absolute:gsub("/+$", "")
   end
-  if not system.is_file(path) then
-    core.error(("文件不存在：%s"):format(path))
-    return
-  end
-  vim.cmd("edit " .. vim.fn.fnameescape(path))
+  return absolute
 end
 
-function M.open_project_interactive()
-  local root = core.project_root()
-  local buf = vim.api.nvim_get_current_buf()
-  require("wpf-assistant.index").search(root, function(files)
-    if vim.api.nvim_get_current_buf() ~= buf or core.project_root() ~= root then return end
-    if #files == 0 then
-      core.error(("当前项目里没有 .sln/.slnx/.csproj（%s）"):format(root))
-      return
+local function is_ignored_scan_dir(lower)
+  return ignored_scan_dirs[lower]
+    or lower:match("^build[_%-]") ~= nil
+    or lower:match("^%.build") ~= nil
+    or lower:match("^cmake%-build") ~= nil
+end
+
+local function scan_one_dir(node, max_depth, max_entries, visited_entries)
+  local handle = uv.fs_scandir(node.path)
+  if not handle then
+    return false, false, {}, visited_entries
+  end
+  local has_sln, has_csproj = false, false
+  local child_dirs = {}
+  while true do
+    local name, kind = uv.fs_scandir_next(handle)
+    if not name then
+      break
     end
-    vim.ui.select(vim.list_slice(files), {
-      prompt = "选择要打开的 .NET 项目文件：",
-      format_item = function(file)
-        return system.relpath(root, file)
-      end,
-    }, function(file)
-      if file then
-        vim.cmd("edit " .. vim.fn.fnameescape(file))
+    visited_entries = visited_entries + 1
+    local lower = name:lower()
+    if kind == "file" then
+      if lower:match("%.slnx?$") then
+        has_sln = true
+      elseif lower:match("%.csproj$") then
+        has_csproj = true
+      end
+    elseif kind == "directory" and node.depth < max_depth and not is_ignored_scan_dir(lower) then
+      child_dirs[#child_dirs + 1] = node.path .. "/" .. name
+    end
+    if visited_entries >= max_entries then
+      break
+    end
+  end
+  return has_sln, has_csproj, child_dirs, visited_entries
+end
+
+--- 取消正在进行的异步项目搜索
+function M.cancel_project_discovery()
+  if active_discovery_cancel then
+    active_discovery_cancel()
+    active_discovery_cancel = nil
+  end
+end
+
+--- 异步有界扫描目录下的 WPF/.NET 项目根（对齐 qt-assistant discover_projects_async）
+--- 若某目录包含 .sln/.slnx，记录该目录为项目根并剪枝不再下钻其子目录，避免把多项目解决方案拆成多条。
+--- @param opts? { paths?: string[], limit?: integer, depth?: integer, max_dirs?: integer, max_entries?: integer, refresh?: boolean }
+--- @param callback fun(projects: string[], stats: table)
+--- @return function cancel
+function M.discover_projects_async(opts, callback)
+  opts = opts or {}
+  assert(type(callback) == "function", "discover_projects_async requires callback")
+
+  local roots, root_seen = {}, {}
+  local raw_paths = (opts.paths and #opts.paths > 0) and opts.paths or { core.project_root(), vim.fn.getcwd() }
+  for _, p in ipairs(raw_paths) do
+    local normalized = normalize_dir(p)
+    if normalized and vim.fn.isdirectory(normalized) == 1 and not root_seen[normalized:lower()] then
+      root_seen[normalized:lower()] = true
+      roots[#roots + 1] = normalized
+    end
+  end
+
+  local limit = math.max(1, math.floor(tonumber(opts.limit) or 20))
+  local max_depth = math.max(0, math.floor(tonumber(opts.depth) or 3))
+  local max_dirs = math.max(1, math.floor(tonumber(opts.max_dirs) or 1200))
+  local max_entries = math.max(1, math.floor(tonumber(opts.max_entries) or 25000))
+  local cache_key = table.concat(roots, "\n") .. "|" .. limit .. "|" .. max_depth .. "|" .. max_dirs .. "|" .. max_entries
+
+  M.cancel_project_discovery()
+  local cancelled, finished = false, false
+  local function cancel()
+    cancelled = true
+  end
+  active_discovery_cancel = cancel
+
+  local cached = not opts.refresh and discovery_cache[cache_key]
+  if cached and os.time() - cached.timestamp < 120 then
+    vim.schedule(function()
+      if not cancelled then
+        callback(vim.deepcopy(cached.projects), {
+          reason = "cached",
+          directories = 0,
+          entries = 0,
+          truncated = cached.truncated,
+          cached = true,
+        })
       end
     end)
+    return cancel
+  end
+
+  local queue = {}
+  local queued = {}
+  for _, r in ipairs(roots) do
+    queue[#queue + 1] = { path = r, depth = 0 }
+    queued[r:lower()] = true
+  end
+
+  local results, result_seen = {}, {}
+  local head, visited_dirs, visited_entries = 1, 0, 0
+
+  local function add_result(dir)
+    local k = dir:lower()
+    if not result_seen[k] then
+      result_seen[k] = true
+      results[#results + 1] = dir
+    end
+  end
+
+  local function finish(reason)
+    if cancelled or finished then
+      return
+    end
+    finished = true
+    if active_discovery_cancel == cancel then
+      active_discovery_cancel = nil
+    end
+    local truncated = reason ~= "complete"
+    discovery_cache[cache_key] = {
+      projects = vim.deepcopy(results),
+      timestamp = os.time(),
+      truncated = truncated,
+    }
+    vim.schedule(function()
+      if not cancelled then
+        callback(results, {
+          reason = reason,
+          directories = visited_dirs,
+          entries = visited_entries,
+          truncated = truncated,
+          cached = false,
+        })
+      end
+    end)
+  end
+
+  local step_slice
+  step_slice = function()
+    if cancelled or finished then
+      return
+    end
+    local started = uv.hrtime()
+    -- 每个事件循环分片最多占用 4ms，既不阻塞 UI，又避免逐目录调度造成的慢扫描
+    while true do
+      if cancelled or finished then
+        return
+      end
+      if #results >= limit then
+        return finish("limit")
+      end
+      if visited_dirs >= max_dirs then
+        return finish("directory_limit")
+      end
+      if visited_entries >= max_entries then
+        return finish("entry_limit")
+      end
+      if head > #queue then
+        return finish("complete")
+      end
+
+      local node = queue[head]
+      head = head + 1
+      visited_dirs = visited_dirs + 1
+
+      local has_sln, has_csproj, child_dirs
+      has_sln, has_csproj, child_dirs, visited_entries = scan_one_dir(node, max_depth, max_entries, visited_entries)
+      if has_sln then
+        add_result(node.path)
+      else
+        if has_csproj then
+          add_result(node.path)
+        end
+        for _, child in ipairs(child_dirs) do
+          local ck = child:lower()
+          if not queued[ck] and #queue < max_dirs then
+            queued[ck] = true
+            queue[#queue + 1] = { path = child, depth = node.depth + 1 }
+          end
+        end
+      end
+
+      if uv.hrtime() - started >= 4000000 then
+        vim.schedule(step_slice)
+        return
+      end
+    end
+  end
+
+  vim.schedule(step_slice)
+  return cancel
+end
+
+--- 检测目录内是否存在 .sln/.slnx/.csproj（不依赖当前项目索引缓存，避免跨目录切换时触发 index.files 校验异常）
+local function inspect_project_dir(dir)
+  local matches = core.find_by_extension(dir, { "sln", "slnx", "csproj" }, { limit = 32 })
+  local sln, sln_depth = nil, math.huge
+  local projects = {}
+  for _, path in ipairs(matches) do
+    local lower = path:lower()
+    if lower:match("%.slnx?$") then
+      local _, level = path:gsub("[/\\]", "")
+      if level < sln_depth then
+        sln, sln_depth = path, level
+      end
+    elseif lower:match("%.csproj$") then
+      projects[#projects + 1] = path
+    end
+  end
+  if not sln and #projects == 0 then
+    return nil
+  end
+  local startup = history.get_pref(dir, "startup_project")
+  if type(startup) ~= "string" or not system.is_file(startup) then
+    startup = (sln and core.solution_projects(sln)[1]) or projects[1]
+  end
+  return {
+    solution = sln,
+    startup = startup,
+    projects = projects,
+  }
+end
+
+--- 打开项目（对齐 Qt 助手：切工作目录 cd + 写入最近历史 + 通知，不强行切缓冲区）
+--- @param path? string 目录或 .sln/.slnx/.csproj 文件路径
+--- @return boolean
+function M.open_project(path)
+  local target = normalize_dir(path or vim.fn.getcwd())
+  if not target then
+    core.error("无效的项目路径")
+    return false
+  end
+
+  if system.is_file(target) then
+    -- 传入具体 .sln/.csproj 时，归约到对应项目根目录
+    local dir = vim.fs.dirname(target)
+    local sln_root = vim.fs.root(target, core.extension_matcher({ "sln", "slnx" }))
+    target = normalize_dir(sln_root or dir)
+  end
+
+  if not target or vim.fn.isdirectory(target) ~= 1 then
+    core.error(("目录不存在：%s"):format(tostring(path or target)))
+    return false
+  end
+
+  local info = inspect_project_dir(target)
+  if not info then
+    core.warn(("该目录下未检测到 .sln/.slnx/.csproj：%s"):format(target))
+    return false
+  end
+
+  vim.cmd("cd " .. vim.fn.fnameescape(target))
+  core.set_project_root(target)
+  require("wpf-assistant.index").clear()
+  pcall(function()
+    vim.b[0].wpf_root_lookup = nil
   end)
+
+  M._current_project = {
+    path = target,
+    name = vim.fs.basename(target),
+    solution = info.solution,
+    startup = info.startup,
+  }
+  history.record_project(target)
+
+  local label = info.solution and vim.fs.basename(info.solution)
+    or (info.startup and vim.fs.basename(info.startup) or ".NET")
+  core.info(("已打开 WPF/.NET 项目（%s）：%s"):format(label, target))
+  return true
+end
+
+--- 交互式打开项目（对齐 Qt 助手 <leader>Qo：秒开最近历史 + 异步目录搜索 + 浏览输入路径）
+function M.open_project_interactive()
+  M.cancel_project_discovery()
+
+  local function prompt_for_path(default_path)
+    vim.ui.input({
+      prompt = "WPF/.NET 项目路径：",
+      default = default_path or vim.fn.getcwd(),
+      completion = "dir",
+    }, function(path)
+      if path and vim.trim(path) ~= "" then
+        M.open_project(vim.trim(path))
+      end
+    end)
+  end
+
+  local show_picker
+  show_picker = function(discovered)
+    local items, seen = {}, {}
+    local function add_item(path, source)
+      local absolute = normalize_dir(path)
+      if not absolute or vim.fn.isdirectory(absolute) ~= 1 then
+        return
+      end
+      local k = absolute:lower()
+      if seen[k] then
+        return
+      end
+      seen[k] = true
+      items[#items + 1] = {
+        label = absolute .. (source and (" (" .. source .. ")") or ""),
+        path = absolute,
+      }
+    end
+
+    for _, path in ipairs(history.get_recent_projects()) do
+      add_item(path)
+    end
+    for _, path in ipairs(discovered or {}) do
+      add_item(path, "auto")
+    end
+
+    items[#items + 1] = { label = "[在目录中搜索 WPF/.NET 项目…]", action = "search" }
+    items[#items + 1] = { label = "[浏览 / 输入其他项目路径…]", action = "browse" }
+
+    vim.ui.select(items, {
+      prompt = "打开 WPF/.NET 项目：",
+      format_item = function(item)
+        return item.label
+      end,
+    }, function(choice)
+      if not choice then
+        return
+      end
+      if choice.path then
+        M.open_project(choice.path)
+      elseif choice.action == "browse" then
+        prompt_for_path()
+      elseif choice.action == "search" then
+        vim.ui.input({
+          prompt = "搜索项目目录：",
+          default = vim.fn.getcwd(),
+          completion = "dir",
+        }, function(root)
+          if not root or vim.trim(root) == "" then
+            return
+          end
+          core.info("正在扫描 WPF/.NET 项目（可继续编辑）…")
+          M.discover_projects_async({
+            paths = { vim.trim(root) },
+            limit = 20,
+            depth = 3,
+          }, function(projects, stats)
+            if #projects == 0 then
+              core.warn("在该目录下未发现 WPF/.NET 项目：" .. root)
+            elseif stats.truncated then
+              core.info("项目扫描达到上限，已展示部分结果。")
+            end
+            show_picker(projects)
+          end)
+        end)
+      end
+    end)
+  end
+
+  show_picker(nil)
 end
 
 --- 选择启动项目（run/watch/publish 用），按项目根记忆
@@ -393,7 +751,7 @@ function M.info()
     "",
     ("- 项目根目录：`%s`"):format(root),
     ("- 解决方案：`%s`"):format(sln and system.relpath(root, sln) or "（无）"),
-    ("- 启动项目：`%s`"):format(startup and system.relpath(root, startup) or "（未确定，用 <leader>wS 选择）"),
+    ("- 启动项目：`%s`"):format(startup and system.relpath(root, startup) or "（未确定，用 :WpfSelectProject 选择）"),
     ("- 构建目标：`%s`（%s）"):format(
       target and system.relpath(root, target) or "（无）",
       kind or "-"

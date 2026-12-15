@@ -89,7 +89,7 @@ function M.report_lines(opts)
       "",
       ("- 获取依赖失败：%s"):format(tostring(err)),
       "",
-      "- 若工程尚未还原，先运行 `:WpfRestore`（<leader>wR）",
+      "- 若工程尚未还原，先运行 `:WpfRestore`",
     }
   end
 

@@ -81,7 +81,7 @@ end
 
 --- @return string|nil
 function M.detect_dotnet()
-  return M.executable("dotnet")
+  return M.executable(require("wpf-assistant.config").get_value("dotnet.exe", "dotnet"))
 end
 
 --- @return string|nil
@@ -138,7 +138,7 @@ end
 --- @return string|nil
 function M.detect_debugger()
   local candidates = {
-    vim.g.netcoredbg_path,
+    vim.g.netcoredbg_path or "",
     "netcoredbg",
     vim.fn.expand("~/netcoredbg/netcoredbg.exe"),
     "C:/netcoredbg/netcoredbg.exe",

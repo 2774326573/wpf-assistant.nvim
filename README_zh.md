@@ -7,6 +7,7 @@ Neovim 的 .NET / WPF 项目助手，功能布局参考 [qt-assistant.nvim](http
 
 - **项目管理**：`dotnet new` 模板新建工程（WPF / MVVM / 类库 / 控制台 / xUnit），自动建解决方案并加入项目、可选测试工程、可选 `dotnet restore`；选择启动项目、把已有 `.csproj` 加入解决方案、查看工程信息
 - **XAML 生成**：Window / UserControl / Page / ResourceDictionary / MVVM View 模板，自动推导根命名空间并生成 `xaml.cs` code-behind（View 还会生成 `ViewModel` 并挂 `DataContext`）
+- **代码生成**：新建普通 C# 类（自动推导命名空间，老式 `.csproj` 自动登记）
 - **设计器集成**：复用你已有的 `:XamlDesigner` 命令（如 `csharp.lua` 里的实现），没有时按配置/探测到的可执行文件以独立进程拉起
 - **构建管理**：restore / build（Debug / Release）/ build+run / run / watch / publish / test / pack / clean / format，全部在底部终端分栏异步执行，退出码以通知返回
 - **目标与配置**：构建目标（`.sln`/`.slnx`/`.csproj`）与 Debug/Release 可按项目记忆；`publish` 的 RID、self-contained、输出目录可配置
@@ -129,7 +130,7 @@ require("wpf-assistant").setup({
     include_transitive = false, -- 依赖清单是否默认带传递依赖
   },
   enable_default_keymaps = true,
-  keymaps = { prefix = "<leader>w", preset = "full" }, -- full | minimal
+  keymaps = { prefix = "<leader>w", preset = "compact" }, -- compact | full | minimal
 })
 ```
 
@@ -137,7 +138,44 @@ require("wpf-assistant").setup({
 
 ## 键位
 
-前缀默认 `<leader>w`，可用 `keymaps.prefix` 整体挪走（避免和 LazyVim 的窗口组 `<leader>wd`/`<leader>wm` 冲突）。
+前缀默认 `<leader>w`，可用 `keymaps.prefix` 整体挪走。注意 compact 预设的调试分组 `<leader>wd`
+与 LazyVim 的"删除窗口"（`<leader>wd`）共用前缀：按 `wd` 后稍作等待（`timeoutlen`）会弹出调试子菜单，
+紧接着按 `b`/`a` 则直达调试动作；介意等待可用 `preset = "full"` 或把前缀整体挪走。
+
+### compact（默认，Qt 风格）
+
+高频操作直达，其余功能统一收进 `<leader>wa` 主菜单和 `:Wpf*` 命令，对齐 qt-assistant 的习惯：
+
+| 键位 | 动作 |
+| --- | --- |
+| `<leader>wa` | WPF 主菜单 |
+| `<leader>wp` | 新建项目 |
+| `<leader>wo` | 打开项目 |
+| `<leader>wb` | 构建（Debug） |
+| `<leader>wr` | 运行启动项目（受管输出面板） |
+| `<leader>wl` | 查看 WPF 运行输出（隐藏不杀 GUI） |
+| `<leader>ww` | 热重载（dotnet watch） |
+| `<leader>wD` / `<leader>wx` | XAML 设计器（对齐 Qt `<leader>QD`，保留 `wx` 兼容） |
+| `<leader>we` | 编辑当前 / 选择项目 XAML |
+| `<leader>ws` | 控件绑定助手（MVVM Command / Code-behind 事件） |
+| `<leader>wu` | 新建 XAML 文件 |
+| `<leader>wc` | 新建 C# 类 |
+| `<leader>wf` | 从 XAML 生成代码 |
+| `<leader>wh` | 离线 WPF/.NET API 文档（`<cword>`） |
+| `<leader>wH` | 帮助与命令速查 |
+| `<leader>wdb` | 启动调试（必要时先构建） |
+| `<leader>wda` | 附加到运行中的进程 |
+| `<leader>wta` / `wtl` / `wtr` / `wtu` / `wtd` | NuGet 添加 / 列表 / 移除 / 升级 / 菜单 |
+| `.xaml` 下 `<leader>gc` / `<leader>gv` | 生成 code-behind / 切换关联文件（不遮盖 `<leader>gd` Git Diff） |
+| `.cs` 下 `<leader>gu` / `<leader>gv` | 跳回对应 XAML / 切换 XAML↔Code-behind↔ViewModel |
+
+> `<leader>wd` 是调试分组，设计器刻意保留在 `<leader>wx`，避免 `wd` 与 `wdb`/`wda` 的前缀等待。
+> 与旧版相比 `wp`/`wc`/`wf` 的用途有变化（原发布/clean/format 保留在主菜单和 `:WpfPublish`、`:WpfClean`、`:WpfFormat`）。
+> 断点/单步等仍用 nvim-dap 的默认键位（`<leader>db`、`<leader>dc` 等）。
+
+### full / minimal（可选）
+
+`keymaps.preset = "full"` 保留原有 32 键完整集合：
 
 | 键位 | 动作 | | 键位 | 动作 |
 | --- | --- | --- | --- | --- |
@@ -158,11 +196,10 @@ require("wpf-assistant").setup({
 | `<leader>wZ` | 调试状态 / 环境准备 | | `<leader>wL` | C# LSP 状态 |
 | `<leader>wF` | 生成文档 | | `<leader>wQ` | NuGet 包管理 |
 
-> 调试相关键位刻意用大写，避免和 LazyVim 的窗口组（`<leader>wd` 删窗口、`<leader>wm` 最大化）冲突；
-> 断点/单步等仍用 nvim-dap 的默认键位（`<leader>db`、`<leader>dc` 等）。
+> full 预设的调试键位刻意用大写，避免和 LazyVim 的窗口组冲突。
 
 `keymaps.preset = "minimal"` 时只保留 `a h b B r w x f c p o` 这一组（与旧版插件一致）。
-`<leader>wh` 帮助里也有同一张表。
+`<leader>wh` 帮助里展示的键位表跟随当前预设，命令速查另见 `<leader>wH` 或 `:WpfCommands`。
 
 ## 命令
 
@@ -174,10 +211,15 @@ require("wpf-assistant").setup({
 | `:WpfSelectProject` / `:WpfAddProject` | 选择启动项目 / 把 .csproj 加入解决方案 |
 | `:WpfInfo` | 工程信息（解决方案、项目、目标框架、XAML 数量） |
 | `:WpfNewXaml [kind] [name]` | 新建 XAML（`window` `usercontrol` `page` `resource_dictionary` `view`） |
+| `:WpfNewClass [Name]` | 新建 C# 类 |
 | `:WpfGenerateClass` / `:WpfGenerateView` | 为当前 XAML 生成 code-behind / ViewModel |
-| `:WpfDesigner [file]` | 用独立设计器打开 XAML |
+| `:WpfDesigner [project.csproj]` / `:WpfHotReload [project.csproj]` | 用独立设计器打开当前 XAML / 启动运行时 XAML 热重载 |
+| `:WpfEditXaml` / `:WpfSwitch` | 编辑/选择 XAML · 在 XAML / Code-behind / ViewModel 间切换 |
+| `:WpfConnect [控件]` | 控件绑定助手（MVVM Command / Code-behind 事件） |
 | `:WpfBuild [configuration]` `:WpfBuildRelease` `:WpfBuildRun` | 构建 / Release 构建 / 构建后运行 |
-| `:WpfRun` `:WpfWatch` | dotnet run / dotnet watch |
+| `:WpfRun` / `:WpfOutput` / `:WpfStop` / `:WpfRestart` / `:WpfRunStatus` | 受管运行 / 查看输出 / 停止 / 重启 / 运行状态 |
+| `:WpfWatch` / `:WpfToolsStop` | dotnet watch / 停止设计器与热重载会话 |
+| `:WpfDocs [keyword]` / `:WpfDocsRebuild` | 离线 .NET/WPF/NuGet API 文档查询 / 重建索引 |
 | `:WpfPublish` | 发布（RID/自包含/输出目录见 `build.publish`） |
 | `:WpfRestore` `:WpfTest` `:WpfPack` `:WpfClean` `:WpfFormat` | 对应的 dotnet 子命令 |
 | `:WpfTarget` `:WpfConfiguration` | 选择构建目标 / Debug-Release |
@@ -190,7 +232,8 @@ require("wpf-assistant").setup({
 | `:WpfUpdatePackage [pkg]` / `:WpfRemovePackage [pkg]` | 升级到最新 / 移除包 |
 | `:WpfNuGet` | NuGet 包管理菜单 |
 | `:WpfDoctor` | 环境诊断 |
-| `:WpfHelp` | 帮助 |
+| `:WpfHelp` | 帮助（键位 + 说明） |
+| `:WpfCommands` | 命令速查 |
 
 ## 典型流程
 
@@ -232,7 +275,7 @@ require("wpf-assistant").setup({
   同目录存在 apphost `.exe` 时优先用它，否则用 `.dll`（netcoredbg 两者都能启动）
 - 想固定路径时配 `debug.program`（支持 `${configuration}` / `${projectDir}`），
   或直接在项目 `.nvim.lua` 里往 `dap.configurations.cs` 追加自己的条目——本插件只增删自己那一条
-- `<leader>wX` 在产物不存在时会先 `<leader>wb` 构建，构建成功后再 `dap.run()`；断点请在启动前打好
+- `<leader>wdb`（`:WpfDebug`）在产物不存在时会先构建（`:WpfBuild`）再 `dap.run()`；断点请在启动前打好
 
 ## 实现说明
 
@@ -252,16 +295,34 @@ require("wpf-assistant").setup({
 ## 常见问题
 
 - **提示"项目中没有找到 .xaml"**：确认 nvim 的当前文件在工程内（项目根解析依赖当前缓冲区），
-  或先 `<leader>wS`/`:WpfOpenProject` 指定工程；`:WpfDoctor` 会打印解析到的项目根与 XAML 数量
+  或先 `:WpfSelectProject`/`:WpfOpenProject` 指定工程；`:WpfDoctor` 会打印解析到的项目根与 XAML 数量
 - **没有设计器**：`designer.path` / `vim.g.wpf_designer_exe` 指定路径，或用 `<leader>ww` 热重载预览
 - **键位被 LazyVim 窗口组占用**：`keymaps.prefix = "<leader>W"` 之类整体挪走，或用 `preset = "minimal"`
-- **老工程没有自动登记新文件**：SDK 风格工程无需登记（通配符包含）；老式 `.csproj` 需要
-  `new_file.register_in_project = true`（默认开）
-- **调试启动后立刻退出**：看 `<leader>wZ` 里的"启动程序"是否为已构建产物；
-  WPF 应用若在 `App` 构造前抛异常会静默退出，先在终端 `<leader>wr` 跑一次确认
-- **OmniSharp 不解析工程**：多为未还原（缺 `obj/project.assets.json`）——`<leader>wR` 还原，
-  再用 `<leader>wL` 确认状态；也可同时装 `roslyn_ls`（`dotnet tool install -g roslyn-language-server`）
+- **调试启动后立刻退出**：用 `:WpfDebugStatus` 看"启动程序"是否为已构建产物；
+  WPF 应用若在 `App` 构造前抛异常会静默退出，先在终端 `:WpfRun` 跑一次确认
+- **OmniSharp 不解析工程**：多为未还原（缺 `obj/project.assets.json`）——`:WpfRestore` 还原，
+  再用 `:WpfLsp` 确认状态；也可同时装 `roslyn_ls`（`dotnet tool install -g roslyn-language-server`）
 
 ## 许可证
 
 MIT
+
+## 独立环境适配
+
+插件不需要 LazyVim 或宿主的 setup-env.ps1。打开 C#、XAML、项目、解决方案或 global.json 时会延迟 400 毫秒进行只读检查。同一目录在一分钟内复用检测状态。也可在 setup 中传入 `environment = { auto_check = false, offline = true, default_sdk = 10 }`。默认开启检查，`NVIM_OFFLINE=1` 禁止插件安装。
+
+| 命令 | 用途 |
+| --- | --- |
+| `:WpfDoctor` | 诊断项目和工具链，保留原有诊断内容及快捷键 |
+| `:WpfSetup` | 在 Windows 安装缺失项并复检 |
+| `:WpfRepair` | 复查调试器和 CSharpier，尝试恢复损坏的 SDK 或工具 |
+| `:WpfSdkList` | 列出本机 SDK 和项目实际选中的版本 |
+| `:WpfSdkInstall 8` 或 `:WpfSdkInstall 8.0.401` | 只安装指定 SDK，完整版本需在 winget 源中可用 |
+| `:WpfEnvStatus` | 查看阶段、PID、耗时或上次结果 |
+| `:WpfSetupStop` | 停止环境任务，已完成的系统安装不会回滚 |
+
+在 Windows 上使用 winget 安装 SDK 和 Windows Desktop Runtime，使用 dotnet 全局工具安装 CSharpier、XamlStyler.Console。安装 netcoredbg 与 roslyn-language-server 时需要可用的 mason.nvim，也可自行安装到 PATH。调试界面仍需 nvim-dap。设计器属于可选组件。没有系统权限、包源缺少版本或安装失败时请查看状态报告。
+
+探测进程只读取项目元数据，在对应目录调用 dotnet --version 判断 global.json 的实际选择。每个解决方案最多检查 256 个 C# 项目，单文件上限 2 MiB。条件表达式、旧 .NET Framework 和动态导入需要人工核对。不会修改项目文件。单个安装步骤最多 10 分钟，总计最多 30 分钟。退出 Neovim 时请求停止任务。
+
+在插件目录运行 `nvim -u NONE -i NONE -n -l scripts/environment_test.lua` 测试探测和模拟安装。

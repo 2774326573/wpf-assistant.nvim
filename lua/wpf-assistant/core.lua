@@ -90,7 +90,23 @@ local function root_source()
   return vim.fn.getcwd()
 end
 
---- 当前项目根目录：优先解决方案所在目录，其次最近的 .csproj 目录，最后退回 cwd
+M._active_root = nil
+
+--- 显式设置当前活动项目根目录（由 :WpfOpenProject 调用，对齐 Qt 助手行为）
+--- @param root string|nil
+function M.set_project_root(root)
+  if type(root) == "string" and root ~= "" and system.is_dir(root) then
+    M._active_root = vim.fs.normalize(root)
+  else
+    M._active_root = nil
+  end
+end
+
+function M.clear_project_root()
+  M._active_root = nil
+end
+
+--- 当前项目根目录：终端记录的根 → 显式打开的活动项目根 → 当前文件向上找 .sln/.csproj → cwd
 --- @return string
 function M.project_root()
   -- 任务终端缓冲区会记录启动时的工作目录，避免在终端里再按快捷键时解析错误
@@ -98,6 +114,10 @@ function M.project_root()
   local cached = vim.b[buffer].wpf_assistant_root
   if type(cached) == "string" and system.is_dir(cached) then
     return cached
+  end
+
+  if type(M._active_root) == "string" and system.is_dir(M._active_root) then
+    return M._active_root
   end
 
   local source = root_source()
@@ -269,6 +289,17 @@ function M.project_target_framework(project)
     or content:match("<TargetFrameworks>%s*([^<%s]+)%s*</TargetFrameworks>")
 end
 
+--- 判断 .csproj 是否为 WPF 工程（<UseWPF>true</UseWPF>）
+--- @return boolean
+function M.is_wpf_project(project)
+  if not system.is_file(project) then
+    return false
+  end
+  local content = table.concat(system.read_lines(project), "\n"):gsub("<!%-%-.-%-%->", "")
+  local val = content:match("<UseWPF>%s*([^<%s]+)%s*</UseWPF>")
+  return val ~= nil and val:lower() == "true"
+end
+
 --- SDK 风格工程（新式 .csproj）会隐式包含 .cs/.xaml，不需要手动登记文件
 --- @return boolean
 function M.is_sdk_style(project)
@@ -284,6 +315,53 @@ function M.is_sdk_style(project)
     end
   end
   return true
+end
+
+--- 项目名（.csproj 文件名去扩展名，对应 MSBuildProjectName）
+--- @return string
+function M.project_name(project)
+  local base = vim.fs.basename(project or ""):gsub("%.[Cc][Ss][Pp][Rr][Oo][Jj]$", "")
+  if base == "" then
+    return config.get_value("namespace_fallback", "App")
+  end
+  return base
+end
+
+--- 解析 .NET 8+ Artifacts 输出根目录（Directory.Build.props 中的 UseArtifactsOutput / ArtifactsPath）
+--- @return string|nil
+function M.artifacts_root(project)
+  if not project or project == "" then
+    return nil
+  end
+  local dir = vim.fs.dirname(vim.fs.normalize(project))
+  while dir and dir ~= "" do
+    local props = vim.fs.joinpath(dir, "Directory.Build.props")
+    if system.is_file(props) then
+      local content = table.concat(system.read_lines(props), "\n")
+      -- 去除 XML 注释，避免误匹配被注释掉的配置
+      content = content:gsub("<!%-%-.-%-%->", "")
+      local use_artifacts = content:match("<UseArtifactsOutput>%s*([^<%s]+)%s*</UseArtifactsOutput>")
+      local raw_path = content:match("<ArtifactsPath>%s*([^<]+)%s*</ArtifactsPath>")
+      if (use_artifacts and use_artifacts:lower() == "true") or (raw_path and vim.trim(raw_path) ~= "") then
+        if raw_path and vim.trim(raw_path) ~= "" then
+          local resolved = vim.trim(raw_path)
+            :gsub("%$%(MSBuildThisFileDirectory%)", (dir:gsub("%%", "%%%%")) .. "/")
+            :gsub("\\", "/")
+          if not resolved:match("^%a:/") and not vim.startswith(resolved, "/") then
+            resolved = vim.fs.joinpath(dir, resolved)
+          end
+          return vim.fs.normalize(resolved)
+        end
+        return vim.fs.normalize(vim.fs.joinpath(dir, "artifacts"))
+      end
+    end
+    local parent = vim.fs.dirname(dir)
+    if not parent or parent == dir then
+      break
+    end
+    dir = parent
+  end
+  return nil
 end
 
 --- 项目内与某个文件配套的输出目录等（预留：dotnet build 的输出路径）

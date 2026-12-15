@@ -126,6 +126,85 @@ function M.set_pref(root, name, value)
   return value
 end
 
+local function normalize_project(path)
+  if type(path) ~= "string" or path == "" then
+    return nil
+  end
+  local normalized = vim.fs.normalize(vim.fn.fnamemodify(path, ":p"))
+  if normalized ~= "/" and not normalized:match("^%a:/$") then
+    normalized = normalized:gsub("/+$", "")
+  end
+  return normalized
+end
+
+--- 记录最近打开的 WPF/.NET 项目根目录
+--- @param root string
+function M.record_project(root)
+  local normalized = normalize_project(root)
+  if not normalized or vim.fn.isdirectory(normalized) ~= 1 then
+    return
+  end
+  local data = load()
+  data.recent_projects = type(data.recent_projects) == "table" and data.recent_projects or {}
+  local target_key = key(normalized)
+  local updated = { normalized }
+  local limit = require("wpf-assistant.config").get_value("history.limit", 20)
+  for _, existing in ipairs(data.recent_projects) do
+    if type(existing) == "string" and key(existing) ~= target_key then
+      updated[#updated + 1] = existing
+      if #updated >= limit then
+        break
+      end
+    end
+  end
+  data.recent_projects = updated
+  save()
+end
+
+--- 获取最近打开的项目目录列表（自动过滤已不存在的目录）
+--- @param limit? number
+--- @return string[]
+function M.get_recent_projects(limit)
+  local data = load()
+  local max_items = limit or require("wpf-assistant.config").get_value("history.limit", 20)
+  local result, seen = {}, {}
+  local function push(path)
+    local normalized = normalize_project(path)
+    if not normalized or vim.fn.isdirectory(normalized) ~= 1 then
+      return
+    end
+    local k = key(normalized)
+    if seen[k] then
+      return
+    end
+    seen[k] = true
+    result[#result + 1] = normalized
+  end
+
+  if type(data.recent_projects) == "table" then
+    for _, path in ipairs(data.recent_projects) do
+      push(path)
+      if #result >= max_items then
+        return result
+      end
+    end
+  end
+  -- 兼容旧状态文件：如果尚未有 recent_projects，从已有项目偏好/历史中补全
+  if #result == 0 and type(data.projects) == "table" then
+    for project_root, entry in pairs(data.projects) do
+      local preferred = type(entry) == "table"
+        and type(entry.history) == "table"
+        and entry.history[1]
+        and entry.history[1].root
+      push(preferred or project_root)
+      if #result >= max_items then
+        break
+      end
+    end
+  end
+  return result
+end
+
 --- 供 :WpfDoctor 展示
 function M.summary()
   local data = load()

@@ -24,7 +24,47 @@ local function managed_dll(path)
   f:close()
   return managed
 end
-local function tools() return vim.g.wpf_tools_root or 'D:/install/wpf-nvim-tools' end
+local function resolve_tools_root()
+  local candidates = {}
+  if type(vim.g.wpf_tools_root) == 'string' and vim.g.wpf_tools_root ~= '' then
+    candidates[#candidates + 1] = vim.g.wpf_tools_root
+  end
+  if type(vim.env.WPF_TOOLS_ROOT) == 'string' and vim.env.WPF_TOOLS_ROOT ~= '' then
+    candidates[#candidates + 1] = vim.env.WPF_TOOLS_ROOT
+  end
+  if type(vim.env.LOCALAPPDATA) == 'string' and vim.env.LOCALAPPDATA ~= '' then
+    candidates[#candidates + 1] = vim.env.LOCALAPPDATA .. '/wpf-nvim-tools'
+  end
+  local data_dir = vim.fn.stdpath('data')
+  if type(data_dir) == 'string' and data_dir ~= '' then
+    candidates[#candidates + 1] = data_dir .. '/wpf-nvim-tools'
+  end
+  candidates[#candidates + 1] = 'D:/install/wpf-nvim-tools'
+  for _, dir in ipairs(candidates) do
+    local normalized = vim.fs.normalize(dir)
+    if vim.fn.isdirectory(normalized) == 1 then
+      return normalized
+    end
+  end
+  return vim.fs.normalize(candidates[1] or 'D:/install/wpf-nvim-tools')
+end
+local function tools() return resolve_tools_root() end
+function M.tools_root() return resolve_tools_root() end
+function M.designer_exe()
+  local path = resolve_tools_root() .. '/designer/Demo.XamlDesigner.exe'
+  return vim.fn.filereadable(path) == 1 and path or nil
+end
+function M.runtime_dll()
+  local path = resolve_tools_root() .. '/runtime/WpfHotReload.Runtime.dll'
+  return vim.fn.filereadable(path) == 1 and path or nil
+end
+function M.active_sessions()
+  local list = {}
+  for project, session in pairs(sessions) do
+    list[#list + 1] = { project = project, mode = session.mode, pipe = session.pipe }
+  end
+  return list
+end
 local function run(args, callback)
   vim.system(args, { text = true }, vim.schedule_wrap(function(r)
     if r.code ~= 0 then vim.notify(r.stderr .. r.stdout, vim.log.levels.ERROR) else callback(r.stdout) end

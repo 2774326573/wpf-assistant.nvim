@@ -24,6 +24,43 @@ function M.setup(user_config)
     M.setup_keymaps()
   end
 
+  vim.schedule(function()
+    pcall(function()
+      require("wpf-assistant.docset").bootstrap()
+    end)
+  end)
+
+  -- 打开项目内文件时自动跟随项目根并记录最近项目（用户切到具体工程文件时同步活动项目根）
+  local recorded_root = nil
+  local function track_project(buf, follow_active)
+    if not vim.api.nvim_buf_is_valid(buf) or vim.bo[buf].buftype ~= "" then
+      return
+    end
+    local name = vim.api.nvim_buf_get_name(buf)
+    if name == "" then
+      return
+    end
+    local sln_dir = vim.fs.root(name, core.extension_matcher({ "sln", "slnx" }))
+    local proj_dir = sln_dir or vim.fs.root(name, core.extension_matcher({ "csproj" }))
+    if proj_dir then
+      if follow_active then
+        core.set_project_root(proj_dir)
+      end
+      if proj_dir:lower() ~= (recorded_root or ""):lower() then
+        recorded_root = proj_dir
+        require("wpf-assistant.history").record_project(proj_dir)
+      end
+    end
+  end
+  vim.api.nvim_create_autocmd({ "BufEnter", "BufFilePost" }, {
+    group = vim.api.nvim_create_augroup("WpfAssistantRecentProject", { clear = true }),
+    pattern = { "*.cs", "*.xaml", "*.axaml", "*.csproj", "*.sln", "*.slnx" },
+    callback = function(ev)
+      track_project(ev.buf, true)
+    end,
+  })
+  track_project(vim.api.nvim_get_current_buf(), false)
+
   return cfg
 end
 
@@ -33,13 +70,59 @@ function M.get_config()
 end
 
 --- 键位：<leader>w* （前缀与预设可在 setup 里改）
+--- 预设：compact（默认，Qt 风格：高频直达 + wa 主菜单 + wd 调试分组）
+--- full：原有 32 键完整集合；minimal：仅基础集合。
 function M.setup_keymaps()
   local prefix = config.get_value("keymaps.prefix", "<leader>w")
-  local preset = config.get_value("keymaps.preset", "full")
+  local preset = config.get_value("keymaps.preset", "compact")
 
   local map = vim.keymap.set
   local function bind(key, action, desc, modes)
     map(modes or "n", prefix .. key, require("wpf-assistant.async").wrap(action), { silent = true, desc = "WPF: " .. desc })
+  end
+
+  if preset == "compact" then
+    -- 高频操作直达；其余功能走主菜单和 :Wpf* 命令（与 qt-assistant 键位布局完全对齐）
+    bind("a", M.show_menu, "Assistant 菜单")
+    bind("p", M.new_project_interactive, "新建项目")
+    bind("o", M.open_project_interactive, "打开项目")
+    bind("b", function()
+      M.build()
+    end, "构建")
+    bind("r", M.run, "运行")
+    bind("l", M.output, "运行输出")
+    bind("w", M.watch, "热重载（dotnet watch）")
+    -- 设计器：与 Qt 的 <leader>QD 对齐
+    bind("D", function()
+      require("wpf-assistant.designer").open_interactive()
+    end, "XAML 设计器")
+    bind("e", M.edit_xaml, "编辑/选择 XAML")
+    bind("s", function()
+      M.connect()
+    end, "控件绑定（Command / 事件）")
+    bind("u", M.new_xaml_interactive, "新建 XAML 文件")
+    bind("c", M.new_class_interactive, "新建 C# 类")
+    bind("f", M.generate_code_behind, "从 XAML 生成代码")
+    bind("h", function()
+      M.docs()
+    end, "离线 WPF/.NET 文档（<cword>）")
+    bind("H", M.show_help, "帮助与命令速查")
+    bind("db", M.debug_start, "启动调试")
+    bind("da", M.debug_attach, "附加到进程")
+    -- NuGet 依赖子组（对齐 Qt 的 <leader>Qt* 第三方库分组）
+    bind("ta", function()
+      M.add_package()
+    end, "添加 NuGet 包")
+    bind("tl", M.list_packages, "查看 NuGet 依赖")
+    bind("tr", function()
+      M.remove_package()
+    end, "移除 NuGet 包")
+    bind("tu", function()
+      M.update_package()
+    end, "升级 NuGet 包")
+    bind("td", M.packages_menu, "NuGet 包管理菜单")
+    M._setup_context_keymaps()
+    return
   end
 
   -- 原有的最小集合，保持习惯不变
@@ -86,6 +169,47 @@ function M.setup_keymaps()
   bind("L", M.lsp_info, "C# LSP 状态")
   bind("F", M.generate_doc, "生成文档")
   bind("Q", M.packages_menu, "NuGet 包管理")
+  M._setup_context_keymaps()
+end
+
+--- 缓冲区上下文快捷键（对齐 qt-assistant 的 .ui/.h/.cpp 局部键位）
+function M._setup_context_keymaps()
+  local group = vim.api.nvim_create_augroup("WpfAssistantContextKeymaps", { clear = true })
+  local function apply(bufnr)
+    if not vim.api.nvim_buf_is_valid(bufnr) or vim.bo[bufnr].buftype ~= "" then
+      return
+    end
+    local name = vim.api.nvim_buf_get_name(bufnr)
+    if name == "" then
+      return
+    end
+    local lower = name:lower()
+    if lower:match("%.xaml$") or lower:match("%.axaml$") then
+      -- 不绑定 <leader>gd，避免覆盖 LazyVim 全局 Git Diff (hunks)；设计器用 <leader>WD / <leader>Wx
+      vim.keymap.set("n", "<leader>gc", function()
+        M.generate_code_behind()
+      end, { buffer = bufnr, silent = true, desc = "WPF: 从当前 XAML 生成 code-behind" })
+      vim.keymap.set("n", "<leader>gv", function()
+        M.switch_related()
+      end, { buffer = bufnr, silent = true, desc = "WPF: 切换关联 XAML / Code-behind / ViewModel" })
+    elseif lower:match("%.cs$") then
+      vim.keymap.set("n", "<leader>gu", function()
+        M.goto_xaml()
+      end, { buffer = bufnr, silent = true, desc = "WPF: 打开对应 XAML" })
+      vim.keymap.set("n", "<leader>gv", function()
+        M.switch_related()
+      end, { buffer = bufnr, silent = true, desc = "WPF: 切换关联 XAML / Code-behind / ViewModel" })
+    end
+  end
+
+  vim.api.nvim_create_autocmd({ "BufEnter", "FileType" }, {
+    group = group,
+    pattern = { "*.xaml", "*.axaml", "*.cs" },
+    callback = function(ev)
+      apply(ev.buf)
+    end,
+  })
+  apply(vim.api.nvim_get_current_buf())
 end
 
 -- ==================== 构建 / 运行 ====================
@@ -100,6 +224,22 @@ end
 
 function M.run()
   require("wpf-assistant.build_manager").run()
+end
+
+function M.output()
+  require("wpf-assistant.build_manager").output()
+end
+
+function M.stop()
+  require("wpf-assistant.build_manager").stop()
+end
+
+function M.restart()
+  require("wpf-assistant.build_manager").restart()
+end
+
+function M.run_status()
+  return require("wpf-assistant.build_manager").run_status()
 end
 
 function M.watch()
@@ -128,6 +268,35 @@ end
 
 function M.format()
   require("wpf-assistant.build_manager").format()
+end
+
+function M.format_xaml()
+  local bufnr = vim.api.nvim_get_current_buf()
+  local name = vim.api.nvim_buf_get_name(bufnr)
+  if not (name:match("%.xaml$") or name:match("%.axaml$")) then
+    vim.notify("WPF: WpfFormatXaml 仅适用于 .xaml / .axaml 文件", vim.log.levels.WARN)
+    return
+  end
+  if vim.fn.executable("xstyler") == 0 then
+    vim.notify("WPF: 未找到 xstyler，请先安装：dotnet tool install -g XamlStyler.Console", vim.log.levels.WARN)
+    return
+  end
+  local ok, conform = pcall(require, "conform")
+  if ok then
+    conform.format({ bufnr = bufnr, formatters = { "xaml_styler" }, lsp_fallback = false })
+    return
+  end
+  if vim.bo[bufnr].modified then
+    vim.cmd("write")
+  end
+  vim.system({ "xstyler", "-f", name, "-l", "None" }, { text = true }, vim.schedule_wrap(function(res)
+    if res.code == 0 then
+      vim.cmd("checktime")
+      vim.notify("WPF: XAML 已通过 xstyler 格式化", vim.log.levels.INFO)
+    else
+      vim.notify("WPF: xstyler 格式化失败\n" .. (res.stderr or res.stdout or ""), vim.log.levels.ERROR)
+    end
+  end))
 end
 
 function M.task_menu()
@@ -209,6 +378,19 @@ function M.new_xaml_interactive()
   end)
 end
 
+--- 新建普通 C# 类（脚本方式，便于命令/键位复用）
+function M.new_class(name)
+  return require("wpf-assistant.file_manager").new_class(name)
+end
+
+function M.new_class_interactive()
+  ui.input("类名", "MyClass", function(name)
+    if name and name ~= "" then
+      require("wpf-assistant.file_manager").new_class(name)
+    end
+  end)
+end
+
 function M.generate_code_behind()
   require("wpf-assistant.file_manager").generate_code_behind(nil)
 end
@@ -217,7 +399,7 @@ function M.generate_view()
   require("wpf-assistant.file_manager").generate_view(nil)
 end
 
--- ==================== 设计器 / 诊断 ====================
+-- ==================== 设计器 / 绑定 / 上下文跳转 / 诊断 ====================
 
 function M.open_designer(file)
   require("wpf-assistant.designer").open(file)
@@ -227,8 +409,79 @@ function M.select_designer_file()
   require("wpf-assistant.designer").select()
 end
 
+--- 当前为 XAML 时直接打开设计器，否则列出项目 XAML 选择编辑/打开（对齐 Qt <leader>Qe）
+function M.edit_xaml()
+  local current = vim.api.nvim_buf_get_name(0)
+  if current:lower():match("%.xaml$") or current:lower():match("%.axaml$") then
+    require("wpf-assistant.designer").open(current)
+  else
+    require("wpf-assistant.designer").select(function(file)
+      vim.cmd("edit " .. vim.fn.fnameescape(file))
+    end)
+  end
+end
+
+--- 控件 Command / 事件绑定助手（对齐 Qt :QtConnect / <leader>Qs）
+function M.connect(requested)
+  require("wpf-assistant.bindings").pick(requested)
+end
+
+--- 从 .xaml.cs / *ViewModel.cs 跳回对应 .xaml（对齐 Qt <leader>gu）
+function M.goto_xaml()
+  local ctx = require("wpf-assistant.bindings").resolve_context()
+  if ctx.xaml then
+    vim.cmd("edit " .. vim.fn.fnameescape(ctx.xaml))
+    return true
+  end
+  core.warn("未找到对应的 XAML 文件")
+  return false
+end
+
+--- 在当前视图的 XAML / Code-behind / ViewModel 之间快速切换（:WpfSwitch / <leader>gv）
+function M.switch_related()
+  local current = vim.fs.normalize(vim.api.nvim_buf_get_name(0))
+  local ctx = require("wpf-assistant.bindings").resolve_context(current)
+  local candidates = {}
+  local function push(label, path)
+    if path and path:lower() ~= current:lower() then
+      candidates[#candidates + 1] = { label = label, path = path }
+    end
+  end
+  push("XAML  · " .. (ctx.xaml and vim.fs.basename(ctx.xaml) or ""), ctx.xaml)
+  push("Code-behind  · " .. (ctx.code_behind and vim.fs.basename(ctx.code_behind) or ""), ctx.code_behind)
+  push("ViewModel  · " .. (ctx.viewmodel and vim.fs.basename(ctx.viewmodel) or ""), ctx.viewmodel)
+
+  if #candidates == 0 then
+    core.warn("未找到关联的 XAML / Code-behind / ViewModel 文件")
+    return false
+  end
+  if #candidates == 1 then
+    vim.cmd("edit " .. vim.fn.fnameescape(candidates[1].path))
+    return true
+  end
+  vim.ui.select(candidates, {
+    prompt = "切换关联文件：",
+    format_item = function(item)
+      return item.label
+    end,
+  }, function(choice)
+    if choice then
+      vim.cmd("edit " .. vim.fn.fnameescape(choice.path))
+    end
+  end)
+  return true
+end
+
+function M.docs(query)
+  require("wpf-assistant.docset").show(query)
+end
+
+function M.docs_rebuild()
+  require("wpf-assistant.docset").rebuild()
+end
+
 function M.doctor()
-  require("wpf-assistant.doctor").show()
+  require("wpf-assistant.environment").doctor()
 end
 
 -- ==================== 调试（nvim-dap + netcoredbg） ====================
@@ -295,15 +548,33 @@ function M.show_menu()
   ui.main_menu()
 end
 
-function M.show_help()
-  local prefix = config.get_value("keymaps.prefix", "<leader>w")
-  local lines = {
-    "# WPF Assistant 帮助",
-    "",
-    ("键位前缀：`%s`（可在 setup({ keymaps = { prefix = ... } }) 里改）"):format(prefix),
-    "",
-    "## 键位",
-    "",
+--- 当前预设的键位说明（帮助页用）
+local function keymap_lines(prefix, preset)
+  if preset == "compact" then
+    return {
+      ("- `%sa`  主菜单（低频功能都在这里），`%sh` 离线 WPF/.NET 文档，`%sH` 帮助与命令速查"):format(prefix, prefix, prefix),
+      ("- `%sp`  新建项目，`%so`  打开项目"):format(prefix, prefix),
+      ("- `%sb`  构建，`%sr`  运行，`%sl`  运行输出，`%sw`  热重载（dotnet watch）"):format(prefix, prefix, prefix, prefix),
+      ("- `%sD`  XAML 设计器，`%se`  编辑/选择 XAML，`%ss`  控件绑定（Command/事件）"):format(prefix, prefix, prefix),
+      ("- `%su`  新建 XAML，`%sc`  新建 C# 类，`%sf`  从 XAML 生成代码"):format(prefix, prefix, prefix),
+      ("- `%sdb` 启动调试，`%sda` 附加到进程（`%sd` 为调试分组）"):format(prefix, prefix, prefix),
+      ("- `%sta` 添加包，`%stl` 依赖清单，`%str` 移除包，`%stu` 升级包，`%std` NuGet 菜单"):format(prefix, prefix, prefix, prefix, prefix),
+      ("- 局部上下文：`.xaml` 下 `<leader>gc` 生成代码 / `<leader>gv` 切关联文件；`.cs` 下 `<leader>gu` 跳 XAML / `<leader>gv` 切关联文件"),
+      "",
+      ("完整键位用 `keymaps.preset = \"full\"`（原有 32 键）或 `\"minimal\"`（仅基础集合）；"),
+      "Release 构建、test/pack、文档生成、环境安装等低频操作在主菜单与 `:Wpf*` 命令里。",
+    }
+  elseif preset == "minimal" then
+    return {
+      ("- `%sa`  主菜单，`%sh`  帮助"):format(prefix, prefix),
+      ("- `%sb` / `%sB`  Debug / Release 构建，`%sA`  构建并运行"):format(prefix, prefix, prefix),
+      ("- `%sr`  运行，`%sw`  dotnet watch，`%sx`  XAML 设计器"):format(prefix, prefix, prefix),
+      ("- `%sf`  format，`%sc`  clean，`%sp`  发布，`%so`  选择项目文件"):format(prefix, prefix, prefix, prefix),
+    }
+  end
+
+  -- full：完整集合
+  return {
     ("- `%sa`  主菜单"):format(prefix),
     ("- `%sb` / `%sB`  Debug / Release 构建"):format(prefix, prefix),
     ("- `%sA`  构建并运行，`%sr` 运行，`%sw` dotnet watch"):format(prefix, prefix, prefix),
@@ -314,9 +585,11 @@ function M.show_help()
     ("- `%sx`  用设计器打开当前 XAML，`%sD` 环境诊断，`%sH` 最近任务，`%sh` 本帮助"):format(prefix, prefix, prefix, prefix),
     ("- `%sX`  启动调试，`%sY` 附加到进程，`%sZ` 调试状态/环境准备"):format(prefix, prefix, prefix),
     ("- `%sL`  C# LSP 状态，`%sF` 生成文档，`%sQ` NuGet 包管理"):format(prefix, prefix, prefix),
-    "",
-    "## 命令",
-    "",
+  }
+end
+
+local function command_lines()
+  return {
     "| 命令 | 说明 |",
     "| --- | --- |",
     "| `:WpfAssistant` | 主菜单 |",
@@ -326,15 +599,22 @@ function M.show_help()
     "| `:WpfAddProject` | 把 .csproj 加入解决方案 |",
     "| `:WpfInfo` | 工程信息 |",
     "| `:WpfNewXaml [kind] [name]` | 新建 XAML（window, usercontrol, page, resource_dictionary, view） |",
+    "| `:WpfNewClass [Name]` | 新建 C# 类 |",
     "| `:WpfGenerateClass` | 为当前 XAML 生成 code-behind |",
     "| `:WpfGenerateView` | 为当前 XAML 生成 ViewModel 并挂 DataContext |",
-    "| `:WpfDesigner` | 用独立设计器打开当前 XAML |",
+    "| `:WpfDesigner [project.csproj]` | 用独立设计器打开当前 XAML |",
+    "| `:WpfHotReload [project.csproj]` | 启动运行时 XAML 热重载（保存即推送） |",
+    "| `:WpfEditXaml` / `:WpfSwitch` | 编辑/选择 XAML · 在 XAML/Code-behind/ViewModel 间切换 |",
+    "| `:WpfConnect [控件]` | 控件绑定助手（MVVM Command / Code-behind 事件） |",
     "| `:WpfBuild [configuration]` | dotnet build |",
     "| `:WpfBuildRun` | 构建成功后运行 |",
-    "| `:WpfRun` / `:WpfWatch` | dotnet run / dotnet watch |",
+    "| `:WpfRun` / `:WpfOutput` | 受管运行启动项目 / 打开运行输出面板（隐藏不杀 GUI） |",
+    "| `:WpfStop` / `:WpfRestart` / `:WpfRunStatus` | 停止 / 重启 / 查看运行中的 WPF 进程状态 |",
+    "| `:WpfWatch` / `:WpfToolsStop` | dotnet watch / 停止设计器与热重载会话 |",
+    "| `:WpfDocs [keyword]` / `:WpfDocsRebuild` | 离线查询 .NET/WPF/NuGet API 文档 / 重建本地索引 |",
     "| `:WpfPublish` | 发布 win-x64（配置见 build.publish） |",
     "| `:WpfRestore` / `:WpfTest` / `:WpfPack` | dotnet restore / test / pack |",
-    "| `:WpfClean` / `:WpfFormat` | dotnet clean / format |",
+    "| `:WpfClean` / `:WpfFormat` / `:WpfFormatXaml` | dotnet clean / format / XamlStyler 格式化当前 XAML |",
     "| `:WpfTarget` / `:WpfConfiguration` | 选择构建目标 / Debug-Release |",
     "| `:WpfTasks` | 最近任务（可重跑） |",
     "| `:WpfDebug` / `:WpfDebugAttach` | 启动调试（必要时先构建）/ 附加到运行中的进程 |",
@@ -345,14 +625,52 @@ function M.show_help()
     "| `:WpfUpdatePackage [pkg]` / `:WpfRemovePackage [pkg]` | 升级到最新 / 移除包 |",
     "| `:WpfNuGet` | NuGet 包管理菜单 |",
     "| `:WpfDoctor` | 环境诊断 |",
-    "| `:WpfHelp` | 本帮助 |",
+    "| `:WpfSetup` / `:WpfRepair` | 安装缺失工具 / 修复 |",
+    "| `:WpfSdkList` / `:WpfSdkInstall 10` | 列出 / 安装 SDK |",
+    "| `:WpfEnvStatus` / `:WpfSetupStop` | 查看进度 / 停止 |",
+    "| `:WpfHelp` | 帮助（键位 + 说明） |",
+    "| `:WpfCommands` | 命令速查（本表） |",
+  }
+end
+
+--- 命令速查：只看命令表
+function M.show_commands()
+  local lines = {
+    "# WPF Assistant 命令速查",
+    "",
+    "## 命令",
+    "",
+  }
+  vim.list_extend(lines, command_lines())
+  ui.scratch("WpfAssistant://commands", lines)
+end
+
+function M.show_help()
+  local prefix = config.get_value("keymaps.prefix", "<leader>w")
+  local preset = config.get_value("keymaps.preset", "compact")
+  local lines = {
+    "# WPF Assistant 帮助",
+    "",
+    ("键位前缀：`%s`，预设：`%s`（都可在 setup({ keymaps = { ... } }) 里改）"):format(prefix, preset),
+    "",
+    "## 键位",
+    "",
+  }
+  vim.list_extend(lines, keymap_lines(prefix, preset))
+  vim.list_extend(lines, {
+    "",
+    "## 命令",
+    "",
+  })
+  vim.list_extend(lines, command_lines())
+  vim.list_extend(lines, {
     "",
     "## 说明",
     "",
     "- 所有构建类命令都在底部终端分栏异步执行，退出码会以通知形式返回。",
     "- 项目根目录按当前缓冲区向上查找 `.sln/.slnx/.csproj` 得到（任务终端内会沿用启动时的根目录）。",
     "- SDK 风格工程的新文件靠通配符自动纳入编译；非 SDK 风格工程才会写回 `.csproj`。",
-  }
+  })
   ui.scratch("WpfAssistant://help", lines)
 end
 

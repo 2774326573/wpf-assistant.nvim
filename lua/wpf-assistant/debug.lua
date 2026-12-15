@@ -75,13 +75,13 @@ function M.program_path(project, configuration)
     if system.is_file(fallback) then
       return fallback
     end
-    return fallback, ("未找到已构建的输出（%s），先执行 <leader>wb 构建"):format(fallback)
+    return fallback, ("未找到已构建的输出（%s），先执行 :WpfBuild 构建"):format(fallback)
   end
   return nil, "无法推断启动程序路径"
 end
 
---- 常规输出路径（不调用 msbuild，供 :WpfDoctor 等快速场景使用）
---- @return string 预测路径（可能尚未构建）
+--- 常规输出路径（不调用 msbuild，供 :WpfDoctor 等快速场景使用；兼容 Artifacts 布局）
+--- @return string|nil 预测路径（可能尚未构建）
 function M.conventional_program_path(project, configuration)
   project = project or core.startup_project(core.project_root())
   if not project then
@@ -89,15 +89,39 @@ function M.conventional_program_path(project, configuration)
   end
   configuration = configuration or current_configuration(core.project_root())
   local assembly = core.project_namespace(project)
+  local proj_name = core.project_name(project)
   local tfm = core.project_target_framework(project) or ""
-  local out_dir = vim.fs.joinpath(core.project_dir(project), "bin", configuration, tfm)
-  for _, extension in ipairs({ ".exe", ".dll" }) do
-    local candidate = vim.fs.joinpath(out_dir, assembly .. extension)
-    if system.is_file(candidate) then
-      return candidate
+  local first_tfm = tfm:match("^([^;]+)") or tfm
+
+  local out_dirs = {}
+  local artifacts = core.artifacts_root(project)
+  if artifacts then
+    local conf_lower = configuration:lower()
+    out_dirs[#out_dirs + 1] = vim.fs.joinpath(artifacts, "bin", proj_name, conf_lower)
+    if first_tfm ~= "" then
+      out_dirs[#out_dirs + 1] = vim.fs.joinpath(artifacts, "bin", proj_name, conf_lower .. "_" .. first_tfm)
+    end
+    if conf_lower ~= configuration then
+      out_dirs[#out_dirs + 1] = vim.fs.joinpath(artifacts, "bin", proj_name, configuration)
     end
   end
-  return vim.fs.joinpath(out_dir, assembly .. ".exe")
+  out_dirs[#out_dirs + 1] = vim.fs.joinpath(core.project_dir(project), "bin", configuration, first_tfm)
+
+  for _, out_dir in ipairs(out_dirs) do
+    for _, extension in ipairs({ ".exe", ".dll" }) do
+      local candidate = vim.fs.joinpath(out_dir, assembly .. extension)
+      if system.is_file(candidate) then
+        return candidate
+      end
+      if proj_name ~= assembly then
+        local by_proj = vim.fs.joinpath(out_dir, proj_name .. extension)
+        if system.is_file(by_proj) then
+          return by_proj
+        end
+      end
+    end
+  end
+  return vim.fs.joinpath(out_dirs[1], assembly .. ".exe")
 end
 
 --- 注册 netcoredbg 适配器
@@ -335,7 +359,7 @@ function M.report_lines()
   lines[#lines + 1] = ("- 配置：`%s`"):format(configuration)
   lines[#lines + 1] = ("- 启动程序：%s"):format(program and ("`" .. program .. "`") or ("✗ " .. tostring(program_err)))
   if program and not system.is_file(program) then
-    lines[#lines + 1] = "  - ⚠ 该文件还不存在，先构建（<leader>wb）或 <leader>wX 会自动先构建"
+    lines[#lines + 1] = "  - ⚠ 该文件还不存在，先执行 `:WpfBuild` 或直接 `:WpfDebug`（会自动先构建）"
   end
 
   if dap then
@@ -364,7 +388,11 @@ function M.hints()
   if not pcall(require, "dap") then
     hints[#hints + 1] = "安装 nvim-dap（LazyVim 的 lang.dotnet extra 已包含）"
   end
-  hints[#hints + 1] = "调试键位：<leader>wX 启动、<leader>wY 附加、<leader>wZ 查看状态；断点用 nvim-dap 默认键位（<leader>db 等）"
+  local prefix = config.get_value("keymaps.prefix", "<leader>w")
+  hints[#hints + 1] = ("调试：%sdb（:WpfDebug）启动、%sda（:WpfDebugAttach）附加、:WpfDebugStatus 查看状态；断点用 nvim-dap 默认键位（<leader>db 等）"):format(
+    prefix,
+    prefix
+  )
   return hints
 end
 

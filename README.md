@@ -7,6 +7,12 @@ diagnostics — all without leaving the editor.
 
 中文文档见 [README_zh.md](README_zh.md)。
 
+## Environment management
+
+Opening a project schedules a read-only check. Use `:WpfDoctor` for the report and `:WpfSetup` or `:WpfRepair` to install or repair dependencies on Windows. Use `:WpfSdkList` and `:WpfSdkInstall 8.0.401` for SDK selection. Track progress with `:WpfEnvStatus` and cancel with `:WpfSetupStop`. Set `NVIM_OFFLINE=1` to disable installation.
+
+No host configuration is required. Windows provisioning uses winget, dotnet global tools and mason.nvim for netcoredbg and roslyn-language-server. The debugger UI requires nvim-dap. The CLI resolves global.json in the project directory. Check conditional targets and legacy .NET Framework projects manually. An unavailable pinned SDK is reported without rewriting global.json.
+
 ## Features
 
 - **Projects** — create .NET/WPF projects from `dotnet new` templates (`wpf_app`, `mvvm`,
@@ -138,7 +144,7 @@ require("wpf-assistant").setup({
   documentation = { enabled = true, output_dir = "docs", default_type = "project_doc" },
   packages = { include_transitive = false },
   enable_default_keymaps = true,
-  keymaps = { prefix = "<leader>w", preset = "full" }, -- full | minimal
+  keymaps = { prefix = "<leader>w", preset = "compact" }, -- compact | full | minimal
 })
 ```
 
@@ -147,8 +153,45 @@ startup project.
 
 ## Keymaps
 
-Default prefix is `<leader>w`; change `keymaps.prefix` to move the whole namespace (useful to
-avoid LazyVim's window group on `<leader>wd` / `<leader>wm`).
+Default prefix is `<leader>w`; change `keymaps.prefix` to move the whole namespace.
+
+### compact (default, Qt style)
+
+High-frequency actions are direct; everything else lives in the `<leader>wa` main menu and
+`:Wpf*` commands, mirroring the qt-assistant layout:
+
+| Key | Action |
+| --- | --- |
+| `<leader>wa` | main menu |
+| `<leader>wp` | new project |
+| `<leader>wo` | open project (recent history + async directory search + browse) |
+| `<leader>wb` | build (Debug) |
+| `<leader>wr` | run startup project (managed output split) |
+| `<leader>wl` | show WPF run output (hiding never kills GUI app) |
+| `<leader>ww` | hot reload (dotnet watch) |
+| `<leader>wD` / `<leader>wx` | XAML designer (Qt-aligned `D` + legacy `x`) |
+| `<leader>we` | edit current / pick project XAML |
+| `<leader>ws` | control binding assistant (MVVM Command / Code-behind event) |
+| `<leader>wu` | new XAML file |
+| `<leader>wc` | new C# class |
+| `<leader>wf` | generate code from XAML |
+| `<leader>wh` | offline .NET / WPF / NuGet API docs (`<cword>`) |
+| `<leader>wH` | help & command cheat sheet |
+| `<leader>wdb` | start debugging (builds first if needed) |
+| `<leader>wda` | attach to a running process |
+| `<leader>wta` / `wtl` / `wtr` / `wtu` / `wtd` | NuGet add / list / remove / update / menu |
+| `.xaml` `<leader>gc` / `<leader>gv` | generate code-behind / switch related files |
+| `.cs` `<leader>gu` / `<leader>gv` | jump to XAML / switch XAML ↔ code-behind ↔ ViewModel |
+
+> `<leader>wd` is the debug group; the designer deliberately stays on `<leader>wx` so `wd`
+> does not add prefix latency to `wdb` / `wda`. Compared with older releases `wp` / `wc` /
+> `wf` changed meaning (publish / clean / format remain in the main menu and
+> `:WpfPublish` / `:WpfClean` / `:WpfFormat`). Breakpoints and stepping keep the default
+> nvim-dap keys (`<leader>db`, `<leader>dc`, …).
+
+### full / minimal (opt-in)
+
+`keymaps.preset = "full"` keeps the original 32-key set:
 
 | Key | Action | | Key | Action |
 | --- | --- | --- | --- | --- |
@@ -169,22 +212,26 @@ avoid LazyVim's window group on `<leader>wd` / `<leader>wm`).
 | `<leader>wZ` | debug status / env setup | | `<leader>wL` | C# LSP status |
 | `<leader>wF` | generate documentation | | `<leader>wQ` | NuGet package management |
 
-> Debug keys are deliberately uppercase so they do not clash with LazyVim's window group
-> (`<leader>wd` delete window, `<leader>wm` zoom); breakpoints and stepping keep the default
-> nvim-dap keys (`<leader>db`, `<leader>dc`, …).
+> Debug keys in the full preset are deliberately uppercase so they do not clash with
+> LazyVim's window group (`<leader>wd` delete window, `<leader>wm` zoom).
 
 `keymaps.preset = "minimal"` keeps only `a h b B r w w x f c p o`, i.e. the original set.
+The help window (`<leader>wh`) shows the keymap table for the active preset; the command
+cheat sheet lives on `<leader>wH` / `:WpfCommands`.
 
 ## Commands
 
 `:WpfAssistant`, `:WpfNewProject [name] [template]`, `:WpfOpenProject [path]`,
 `:WpfSelectProject`, `:WpfAddProject`, `:WpfInfo`, `:WpfNewXaml [kind] [name]`,
-`:WpfGenerateClass`, `:WpfGenerateView`, `:WpfDesigner [file]`, `:WpfBuild [configuration]`,
-`:WpfBuildRelease`, `:WpfBuildRun`, `:WpfRun`, `:WpfWatch`, `:WpfPublish`, `:WpfRestore`,
-`:WpfTest`, `:WpfPack`, `:WpfClean`, `:WpfFormat`, `:WpfTarget`, `:WpfConfiguration`,
-`:WpfTasks`, `:WpfDoctor`, `:WpfHelp`, `:WpfDebug`, `:WpfDebugAttach`, `:WpfDebugStatus`,
-`:WpfDebugSetup`, `:WpfLsp`, `:WpfLspRestore`, `:WpfGenerateDoc [type] [output]`,
-`:WpfListPackages`, `:WpfAddPackage [package] [version]`, `:WpfUpdatePackage [package]`,
+`:WpfNewClass [Name]`, `:WpfGenerateClass`, `:WpfGenerateView`, `:WpfDesigner [project.csproj]`,
+`:WpfHotReload [project.csproj]`, `:WpfToolsStop`, `:WpfEditXaml`, `:WpfSwitch`, `:WpfConnect [control]`,
+`:WpfBuild [configuration]`, `:WpfBuildRelease`, `:WpfBuildRun`, `:WpfRun`, `:WpfOutput`,
+`:WpfStop`, `:WpfRestart`, `:WpfRunStatus`, `:WpfWatch`, `:WpfDocs [keyword]`, `:WpfDocsRebuild`,
+`:WpfPublish`, `:WpfRestore`, `:WpfTest`, `:WpfPack`, `:WpfClean`, `:WpfFormat`,
+`:WpfTarget`, `:WpfConfiguration`, `:WpfTasks`, `:WpfDoctor`, `:WpfHelp`, `:WpfCommands`,
+`:WpfDebug`, `:WpfDebugAttach`, `:WpfDebugStatus`, `:WpfDebugSetup`, `:WpfLsp`,
+`:WpfLspRestore`, `:WpfGenerateDoc [type] [output]`, `:WpfListPackages`,
+`:WpfAddPackage [package] [version]`, `:WpfUpdatePackage [package]`,
 `:WpfRemovePackage [package]`, `:WpfNuGet`.
 
 ## Typical workflow

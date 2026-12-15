@@ -29,7 +29,7 @@ local function command(name, fn, opts)
     if not ensure_loaded() then
       return
     end
-    fn(args)
+    require("wpf-assistant.async").wrap(fn)(args)
   end, opts or { desc = "WPF Assistant: " .. name })
 end
 
@@ -58,8 +58,25 @@ command("WpfHelp", function()
   require("wpf-assistant").show_help()
 end)
 
+command("WpfCommands", function()
+  require("wpf-assistant").show_commands()
+end, { desc = "WPF Assistant 命令速查" })
+
 command("WpfDoctor", function()
   require("wpf-assistant").doctor()
+end)
+
+local environment = require("wpf-assistant.environment")
+environment.watch()
+command("WpfSetup", function() environment.start({ install = true }) end)
+command("WpfRepair", function() environment.start({ install = true, repair = true }) end)
+command("WpfSdkList", function() environment.start({ list = true }) end)
+command("WpfSdkInstall", function(args)
+  environment.start({ install = true, version = args.args })
+end, { nargs = 1, desc = "安装 SDK，例如 10 或 8.0.401" })
+command("WpfEnvStatus", function() vim.notify(environment.status()) end)
+command("WpfSetupStop", function()
+  if not environment.stop() then vim.notify("WPF: 无进行中的环境任务") end
 end)
 
 command("WpfTasks", function()
@@ -90,7 +107,7 @@ end, {
 
 command("WpfOpenProject", function(args)
   require("wpf-assistant").open_project(args.args ~= "" and vim.fn.expand(args.args) or nil)
-end, { nargs = "?", complete = "file", desc = "打开解决方案/项目文件" })
+end, { nargs = "?", complete = "file", desc = "打开 WPF/.NET 项目（无参数弹出最近/搜索选择器）" })
 
 command("WpfSelectProject", function()
   require("wpf-assistant").select_startup_project()
@@ -126,6 +143,16 @@ end, {
   end,
 })
 
+command("WpfNewClass", function(args)
+  local wpf = require("wpf-assistant")
+  local name = vim.trim(args.args)
+  if name == "" then
+    wpf.new_class_interactive()
+  else
+    wpf.new_class(name)
+  end
+end, { nargs = "?", desc = "新建 C# 类 [Name]" })
+
 command("WpfGenerateClass", function()
   require("wpf-assistant").generate_code_behind()
 end, { desc = "为当前 XAML 生成 code-behind" })
@@ -133,15 +160,6 @@ end, { desc = "为当前 XAML 生成 code-behind" })
 command("WpfGenerateView", function()
   require("wpf-assistant").generate_view()
 end, { desc = "为当前 XAML 生成 ViewModel 并挂 DataContext" })
-
-command("WpfDesigner", function(args)
-  local designer = require("wpf-assistant.designer")
-  if args.args ~= "" then
-    designer.open(vim.fn.expand(args.args))
-  else
-    designer.open_interactive()
-  end
-end, { nargs = "?", complete = "file", desc = "用独立设计器打开 XAML" })
 
 -- ==================== 构建 / 运行 ====================
 
@@ -163,7 +181,43 @@ end)
 
 command("WpfRun", function()
   require("wpf-assistant").run()
-end)
+end, { desc = "运行启动项目（受管输出面板）" })
+
+command("WpfOutput", function()
+  require("wpf-assistant").output()
+end, { desc = "打开 WPF 运行输出面板" })
+
+command("WpfStop", function()
+  require("wpf-assistant").stop()
+end, { desc = "停止运行中的 WPF 程序" })
+
+command("WpfRestart", function()
+  require("wpf-assistant").restart()
+end, { desc = "重启 WPF 程序" })
+
+command("WpfRunStatus", function()
+  require("wpf-assistant").run_status()
+end, { desc = "查看运行中的 WPF 程序状态" })
+
+command("WpfConnect", function(args)
+  require("wpf-assistant").connect(args.args ~= "" and args.args or nil)
+end, { nargs = "?", desc = "XAML 控件绑定助手（MVVM Command / Code-behind 事件）" })
+
+command("WpfEditXaml", function()
+  require("wpf-assistant").edit_xaml()
+end, { desc = "在设计器打开当前 XAML 或选择项目 XAML" })
+
+command("WpfSwitch", function()
+  require("wpf-assistant").switch_related()
+end, { desc = "在 XAML / Code-behind / ViewModel 间快速切换" })
+
+command("WpfDocs", function(args)
+  require("wpf-assistant").docs(args.args ~= "" and args.args or nil)
+end, { nargs = "?", desc = "离线查询 .NET / WPF / NuGet API 文档" })
+
+command("WpfDocsRebuild", function()
+  require("wpf-assistant").docs_rebuild()
+end, { desc = "重建离线 .NET / WPF 文档 SQLite 索引" })
 
 command("WpfWatch", function()
   require("wpf-assistant").watch()
@@ -192,6 +246,10 @@ end)
 command("WpfFormat", function()
   require("wpf-assistant").format()
 end)
+
+command("WpfFormatXaml", function()
+  require("wpf-assistant").format_xaml()
+end, { desc = "使用 XamlStyler 格式化当前 XAML 文件" })
 
 command("WpfTarget", function()
   require("wpf-assistant").select_target()

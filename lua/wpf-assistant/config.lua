@@ -4,6 +4,7 @@
 local M = {}
 
 local defaults = {
+  environment = { auto_check = true, offline = false, default_sdk = 10 },
   -- 独立进程的 XAML 设计器（WPF 没有官方独立设计器，这里对接第三方/自建工具）
   designer = {
     path = nil, -- 也可用 vim.g.wpf_designer_exe / vim.g.xaml_designer_exe 指定
@@ -72,6 +73,12 @@ local defaults = {
     -- 关注的服务器（用于状态报告）
     servers = { "omnisharp", "roslyn_ls", "csharp_ls" },
   },
+  -- 离线 WPF / .NET XML API 文档（:WpfDocs / <leader>Wh）
+  docs = {
+    python = nil, -- 默认自动探测 python3 / python
+    db_path = nil, -- 默认 stdpath("data")/wpf-docs/wpf_docs.sqlite
+    auto_bootstrap = true,
+  },
   -- 文档生成
   documentation = {
     enabled = true,
@@ -86,7 +93,9 @@ local defaults = {
   keymaps = {
     -- 键位前缀，默认沿用 <leader>w；与 LazyVim 窗口组冲突时可整体挪走
     prefix = "<leader>w",
-    preset = "full", -- full | minimal
+    -- compact：Qt 风格精简集合（高频直达 + wa 主菜单 + wd 调试分组）
+    -- full：原有 32 键完整集合；minimal：仅基础集合
+    preset = "compact", -- compact | full | minimal
   },
 }
 
@@ -162,7 +171,20 @@ function M.designer_path()
     end
   end
 
-  if config.resolve then return config.resolve() end
+  if config.resolve then
+    local resolved = config.resolve()
+    if resolved and resolved ~= "" then
+      return resolved
+    end
+  end
+
+  local ok_lex, lextudio = pcall(require, "wpf-assistant.lextudio")
+  if ok_lex and lextudio.designer_exe then
+    local lex_exe = lextudio.designer_exe()
+    if lex_exe then
+      return lex_exe
+    end
+  end
 
   for _, path in ipairs(config.extra_paths or {}) do
     if readable(path) then
@@ -201,6 +223,14 @@ function M._validate(config)
       vim.log.levels.WARN
     )
     config.build.target_mode = "auto"
+  end
+  local preset = config.keymaps and config.keymaps.preset
+  if preset and not vim.tbl_contains({ "compact", "full", "minimal" }, preset) then
+    vim.notify(
+      ("WPF Assistant: keymaps.preset=%s 无效，已回退 compact"):format(tostring(preset)),
+      vim.log.levels.WARN
+    )
+    config.keymaps.preset = "compact"
   end
   return true
 end

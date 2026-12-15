@@ -170,6 +170,20 @@ function M.code_behind(kind_name, class, namespace, opts)
   return table.concat(lines, "\n")
 end
 
+--- 普通 C# 类骨架
+--- @param class string 类名（不含命名空间）
+--- @param namespace string
+function M.csharp_class(class, namespace)
+  return table.concat({
+    ("namespace %s;"):format(namespace),
+    "",
+    ("public class %s"):format(class),
+    "{",
+    "}",
+    "",
+  }, "\n")
+end
+
 --- ViewModel 内容（INotifyPropertyChanged 骨架）
 function M.view_model(class, namespace)
   return table.concat({

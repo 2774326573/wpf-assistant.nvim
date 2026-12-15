@@ -41,7 +41,7 @@ end
 
 local function require_target(ctx)
   if not ctx.target then
-    core.error(("没有找到 .sln/.slnx/.csproj（%s），可用 <leader>wN 新建工程"):format(ctx.root))
+    core.error(("没有找到 .sln/.slnx/.csproj（%s），可用 :WpfNewProject 新建或 :WpfOpenProject 打开工程"):format(ctx.root))
     return false
   end
   if not system.detect_dotnet() then
@@ -53,7 +53,7 @@ end
 
 local function require_project(ctx)
   if not ctx.project then
-    core.error(("没有找到可运行的 .csproj（%s），可用 <leader>wS 指定启动项目"):format(ctx.root))
+    core.error(("没有找到可运行的 .csproj（%s），可用 :WpfSelectProject 指定启动项目"):format(ctx.root))
     return false
   end
   if not system.detect_dotnet() then
@@ -116,12 +116,75 @@ function M.build_and_run()
   M.build(nil, { run_after = true })
 end
 
-function M.run()
+local function launch_program(ctx, program)
+  local run_output = require("wpf-assistant.run_output")
+  local argv, cwd, gui
+  if program and system.is_file(program) then
+    cwd = vim.fs.dirname(program)
+    if program:lower():match("%.exe$") then
+      argv = { program }
+      gui = run_output.is_gui(program) or core.is_wpf_project(ctx.project)
+    else
+      argv = { ctx.dotnet, program }
+      gui = core.is_wpf_project(ctx.project)
+    end
+  else
+    cwd = ctx.root
+    argv = { ctx.dotnet, "run", "--project", ctx.project, "-c", ctx.configuration }
+    gui = false
+  end
+
+  history.add({
+    root = ctx.root,
+    title = "run",
+    args = argv,
+    kind = "run",
+    configuration = ctx.configuration,
+    target = ctx.project,
+  })
+  run_output.start(argv, cwd, gui)
+end
+
+function M.run(opts)
+  opts = opts or {}
   local ctx = M.context()
   if not require_project(ctx) then
     return
   end
-  run(ctx, { ctx.dotnet, "run", "--project", ctx.project, "-c", ctx.configuration }, "run", { kind = "run" })
+
+  local debug = require("wpf-assistant.debug")
+  local program = debug.conventional_program_path(ctx.project, ctx.configuration)
+  if program and system.is_file(program) then
+    return launch_program(ctx, program)
+  end
+
+  if not opts.skip_build then
+    core.info("未找到已构建产物，先构建再运行…")
+    return M.build(nil, {
+      on_success = function()
+        M.run({ skip_build = true })
+      end,
+    })
+  end
+
+  program = debug.program_path(ctx.project, ctx.configuration)
+  launch_program(ctx, program)
+end
+
+function M.output()
+  require("wpf-assistant.run_output").show()
+end
+
+function M.stop()
+  require("wpf-assistant.run_output").stop()
+end
+
+function M.restart()
+  require("wpf-assistant.run_output").restart()
+end
+
+function M.run_status()
+  return require("wpf-assistant.run_output").status()
 end
 
 function M.watch()
