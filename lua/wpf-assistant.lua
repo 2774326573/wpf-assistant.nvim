@@ -100,7 +100,14 @@ function M.setup_keymaps()
     bind("s", function()
       M.connect()
     end, "控件绑定（Command / 事件）")
+    bind("S", M.show_events, "事件管理器")
+    bind("j", M.jump_to_handler, "跳转处理函数")
+    bind("J", M.locate_control, "反向定位控件")
+    bind("m", M.select_configuration, "切换构建模式")
     bind("u", M.new_xaml_interactive, "新建 XAML 文件")
+    bind("i", M.insert_widget, "插入控件（向导）")
+    bind("I", M.show_widgets, "控件管理器")
+    bind("v", M.edit_widget_properties, "控件属性编辑")
     bind("c", M.new_class_interactive, "新建 C# 类")
     bind("f", M.generate_code_behind, "从 XAML 生成代码")
     bind("h", function()
@@ -424,6 +431,46 @@ end
 --- 控件 Command / 事件绑定助手（对齐 Qt :QtConnect / <leader>Qs）
 function M.connect(requested)
   require("wpf-assistant.bindings").pick(requested)
+end
+
+--- 控件插入向导（对齐 Qt :QtInsertWidget / <leader>Qi）
+function M.insert_widget()
+  require("wpf-assistant.widgets").insert()
+end
+
+--- 控件管理器（对齐 Qt :QtWidgets / <leader>QI）
+function M.show_widgets()
+  require("wpf-assistant.widgets").show()
+end
+
+--- 控件属性编辑（对齐 Qt :QtWidgetProperties / <leader>Qv）
+function M.edit_widget_properties()
+  require("wpf-assistant.widgets").properties()
+end
+
+--- 事件管理器：列出当前视图全部事件/命令绑定（对齐 Qt <leader>QS）
+function M.show_events()
+  require("wpf-assistant.events").show()
+end
+
+--- 跳转到光标处绑定的处理函数（XAML → Code-behind/ViewModel）
+function M.jump_to_handler()
+  return require("wpf-assistant.events").jump_to_handler()
+end
+
+--- 反向定位控件（Code-behind 处理函数 → XAML 控件）
+function M.locate_control()
+  return require("wpf-assistant.events").locate_control()
+end
+
+--- 检查绑定完整性（处理函数缺失/已删除）
+function M.check_events()
+  return require("wpf-assistant.events").check()
+end
+
+--- 解除光标处控件的事件/命令绑定（默认保留函数实现）
+function M.disconnect_event()
+  return require("wpf-assistant.events").disconnect()
 end
 
 --- 从 .xaml.cs / *ViewModel.cs 跳回对应 .xaml（对齐 Qt <leader>gu）

@@ -203,6 +203,47 @@ command("WpfConnect", function(args)
   require("wpf-assistant").connect(args.args ~= "" and args.args or nil)
 end, { nargs = "?", desc = "XAML 控件绑定助手（MVVM Command / Code-behind 事件）" })
 
+command("WpfInsertWidget", function()
+  require("wpf-assistant").insert_widget()
+end, { desc = "控件插入向导（类型→属性→容器→绑定→预览）" })
+
+command("WpfWidgets", function()
+  require("wpf-assistant").show_widgets()
+end, { desc = "控件管理器（层级树 / 重命名 / 移动 / 复制 / 删除）" })
+
+command("WpfWidgetProperties", function()
+  require("wpf-assistant").edit_widget_properties()
+end, { desc = "编辑光标处控件属性" })
+
+command("WpfNewControl", function(args)
+  local wpf = require("wpf-assistant")
+  if vim.trim(args.args) ~= "" then
+    wpf.new_xaml("usercontrol", vim.trim(args.args))
+  else
+    wpf.new_xaml_interactive()
+  end
+end, { nargs = "?", desc = "创建可复用用户控件 [Name]（等价 :WpfNewXaml usercontrol）" })
+
+command("WpfEvents", function()
+  require("wpf-assistant").show_events()
+end, { desc = "事件管理器：列出当前视图全部绑定" })
+
+command("WpfCheckEvents", function()
+  require("wpf-assistant").check_events()
+end, { desc = "检查绑定完整性（处理函数缺失）" })
+
+command("WpfDisconnect", function()
+  require("wpf-assistant").disconnect_event()
+end, { desc = "解除光标处控件的事件 / Command 绑定（保留函数）" })
+
+command("WpfJumpToHandler", function()
+  require("wpf-assistant").jump_to_handler()
+end, { desc = "XAML 绑定 → 处理函数" })
+
+command("WpfLocateControl", function()
+  require("wpf-assistant").locate_control()
+end, { desc = "处理函数 → XAML 控件" })
+
 command("WpfEditXaml", function()
   require("wpf-assistant").edit_xaml()
 end, { desc = "在设计器打开当前 XAML 或选择项目 XAML" })
@@ -258,6 +299,15 @@ end, { desc = "选择构建目标（sln/csproj）" })
 command("WpfConfiguration", function()
   require("wpf-assistant").select_configuration()
 end, { desc = "切换构建配置（Debug/Release）" })
+
+command("WpfSelectBuildMode", function()
+  require("wpf-assistant").select_configuration()
+end, { desc = "切换构建模式（与 :WpfConfiguration 相同，对齐 Qt 键位）" })
+
+command("WpfStatusline", function()
+  local value = require("wpf-assistant.build_manager").statusline()
+  vim.notify("WPF 状态栏：" .. (value ~= "" and value or "无项目"), vim.log.levels.INFO)
+end, { desc = "显示当前状态栏构建指示内容" })
 
 -- ==================== 调试（nvim-dap + netcoredbg） ====================
 

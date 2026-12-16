@@ -365,4 +365,52 @@ function M.task_menu()
   end)
 end
 
+--- csproj 静态信息（TargetFramework / PlatformTarget），按项目路径缓存
+local csproj_cache = {}
+
+local function csproj_segments(project)
+  if not project or project == "" then
+    return nil, nil
+  end
+  local cached = csproj_cache[project]
+  if cached then
+    return cached.framework, cached.arch
+  end
+  local framework, arch
+  if system.is_file(project) then
+    local content = table.concat(system.read_lines(project), "\n"):gsub("<!%-%-.-%-%->", "")
+    local tfm = content:match("<TargetFramework>%s*([^<%s]+)%s*</TargetFramework>")
+      or content:match("<TargetFrameworks>%s*([^<%s]+)%s*</TargetFrameworks>")
+    if tfm then
+      local ver = tfm:match("^net(%d+%.%d+)")
+      framework = ver and ("NET " .. ver) or tfm
+    end
+    arch = content:match("<PlatformTarget>%s*([^<%s]+)%s*</PlatformTarget>")
+      or content:match("<Platform>%s*([^<%s]+)%s*</Platform>")
+    if arch then
+      arch = arch:lower() == "anycpu" and "AnyCPU" or arch
+    end
+  end
+  csproj_cache[project] = { framework = framework, arch = arch }
+  return framework, arch
+end
+
+--- 状态栏指示：WPF │ NET 8 │ Release │ x64；无 csproj 时退化为 WPF │ 配置
+function M.statusline()
+  local ok, ctx = pcall(M.context)
+  if not ok then
+    return ""
+  end
+  local segments = { "WPF" }
+  local framework, arch = csproj_segments(ctx.project)
+  if framework then
+    segments[#segments + 1] = framework
+  end
+  segments[#segments + 1] = ctx.configuration or "Debug"
+  if arch then
+    segments[#segments + 1] = arch
+  end
+  return table.concat(segments, " │ ")
+end
+
 return M

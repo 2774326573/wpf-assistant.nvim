@@ -462,21 +462,58 @@ function M.collect_commands(vm_text)
   return found
 end
 
---- 扫描 Code-behind 中已有的事件处理器方法
---- @param cb_text string
---- @return string[]
-function M.collect_event_handlers(cb_text)
-  local clean = mask_cs_comments(cb_text or "")
-  local names = {}
-  local seen = {}
-  for name in clean:gmatch("void%s+([%a_][%w_]*)%s*%(%s*object%?*%s+[%a_][%w_]*%s*,") do
-    if not seen[name] then
-      seen[name] = true
-      names[#names + 1] = name
+--- 规整参数列表：去默认值、去参数名，仅保留类型（"EventArgs e = null" → "EventArgs"）
+local function normalize_args(args)
+  local types = {}
+  for p in (args or ""):gmatch("[^,]+") do
+    local t = vim.trim(p):gsub("=%s*[^=]+$", ""):gsub("%s+[%a_][%w_]*%s*$", "")
+    t = vim.trim(t)
+    if t ~= "" then
+      types[#types + 1] = t
     end
   end
-  table.sort(names)
-  return names
+  return table.concat(types, ", ")
+end
+
+--- 事件参数兼容性：完全一致，或忽略命名空间后一致；处理器无参数亦可（C# 允许省略事件参数）
+--- @param event_args string
+--- @param handler_args string
+function M.handler_compatible(event_args, handler_args)
+  if handler_args == "" then
+    return true
+  end
+  if handler_args == event_args then
+    return true
+  end
+  local short = function(t)
+    return (t:gsub(".*%.", ""))
+  end
+  return short(handler_args) == short(event_args)
+end
+
+--- 扫描 Code-behind 中已有的事件处理器方法（带参数类型，供兼容性过滤）
+--- @param cb_text string
+--- @return { name: string, args: string }[]
+function M.collect_event_handlers(cb_text)
+  local clean = mask_cs_comments(cb_text or "")
+  local found, seen = {}, {}
+  for name, args in clean:gmatch("void%s+([%a_][%w_]*)%s*%(%s*object%?*%s+[%a_][%w_]*%s*,%s*([^)]*)%)") do
+    if not seen[name] then
+      seen[name] = true
+      found[#found + 1] = { name = name, args = normalize_args(args) }
+    end
+  end
+  -- C# 事件处理器允许省略事件参数：void Handler(object sender)
+  for name in clean:gmatch("void%s+([%a_][%w_]*)%s*%(%s*object%?*%s+[%a_][%w_]*%s*%)") do
+    if not seen[name] then
+      seen[name] = true
+      found[#found + 1] = { name = name, args = "" }
+    end
+  end
+  table.sort(found, function(a, b)
+    return a.name < b.name
+  end)
+  return found
 end
 
 --- 为控件返回常用路由事件列表
@@ -529,6 +566,36 @@ function M.build_xaml_attr_edit(lines, item, attr, value)
   slice[#slice] = stripped
   slice[#slice + 1] = indent .. attr_text .. close_suffix
   return slice, item.start_line, item.end_line
+end
+
+--- 从 XAML 行列表移除控件上的某个属性（事件管理器解除绑定用）
+--- @param lines string[]
+--- @param item table 控件条目（start_line/end_line）
+--- @param attr string
+--- @return string[]|nil updated_slice, number start_line
+function M.remove_xaml_attr(lines, item, attr)
+  local slice = {}
+  for l = item.start_line, item.end_line do
+    slice[#slice + 1] = lines[l] or ""
+  end
+  local changed = false
+  local updated = {}
+  for i, line in ipairs(slice) do
+    -- 同时吃掉属性前的空白，避免留下 `Name="x" >` 的多余空格
+    local new = line:gsub('%s*(%f[%w_:]' .. attr .. '%s*=%s*"[^"]*")%s*', "")
+    new = new:gsub('%s*(%f[%w_:]' .. attr .. "%s*=%s*'[^']*')%s*", "")
+    if new ~= line then
+      changed = true
+    end
+    -- 属性独占一行时整行删除
+    if not (new:match("^%s*$") and not line:match("^%s*$")) then
+      updated[#updated + 1] = new
+    end
+  end
+  if not changed then
+    return nil, item.start_line
+  end
+  return updated, item.start_line
 end
 
 --- 屏蔽 C# 注释、字符串字面量与字符字面量（保留换行符），避免大括号计数被字面量干扰
@@ -663,17 +730,93 @@ local function suggest_identifier(item, fallback)
   return (base:gsub("^%l", string.upper))
 end
 
-local function apply_edits(ctx, item, attr, attr_value, cs_target, cs_lines, summary)
-  vim.ui.select({ "确认写入", "取消" }, { prompt = "4/4 " .. summary }, function(choice)
-    if choice ~= "确认写入" then
-      return
+--- 组装 C# 写入计划：插入行、缩进、缺失的 using
+local function build_cs_plan(cs_target, cs_lines, usings)
+  local cs_text = read_text(cs_target)
+  local insert_row, indent = M.find_class_insert_row(cs_text)
+  if not insert_row then
+    return nil
+  end
+  local pending_usings = {}
+  for _, ns in ipairs(usings or {}) do
+    if not cs_text:match("using%s+" .. ns:gsub("%.", "%%.") .. "%s*;") then
+      pending_usings[#pending_usings + 1] = "using " .. ns .. ";"
     end
+  end
+  local using_row = nil
+  if #pending_usings > 0 then
+    for i, line in ipairs(vim.split(cs_text, "\n", { plain = true })) do
+      if i > 60 then
+        break
+      end
+      if line:match("^%s*using%s+") then
+        using_row = i -- 在最后一个 using 之后插入（0-based 即 i）
+      end
+    end
+    if not using_row then
+      using_row = 0
+    end
+  end
+  return { insert_row = insert_row, indent = indent, lines = cs_lines, usings = pending_usings, using_row = using_row }
+end
+
+--- 差异预览缓冲区；按 q 或关闭窗口后回到确认界面
+local function show_diff(lines, on_done)
+  local buf = api.nvim_create_buf(false, true)
+  vim.bo[buf].bufhidden = "wipe"
+  pcall(vim.bo, buf, "filetype", "diff")
+  api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  vim.cmd("split")
+  api.nvim_set_current_buf(buf)
+  vim.cmd("resize " .. math.max(10, math.min(24, #lines + 2)))
+  api.nvim_win_set_cursor(0, { 1, 0 })
+  vim.keymap.set("n", "q", function()
+    vim.cmd("close")
+    if on_done then
+      on_done()
+    end
+  end, { buffer = buf, nowait = true, desc = "返回确认界面" })
+end
+
+--- 第 4 步：结构化确认（确认生成 / 查看代码差异 / 返回上一步 / 取消）
+local function apply_edits(ctx, item, attr, attr_value, cs_target, cs_lines, summary, opts)
+  opts = opts or {}
+  local summary_lines = {
+    "控件      " .. (item.name or item.tag) .. "（" .. item.kind .. "）",
+    "操作      " .. attr .. " = " .. attr_value,
+    "修改文件",
+    "  " .. vim.fs.basename(ctx.xaml),
+  }
+  if cs_target and cs_lines then
+    summary_lines[#summary_lines + 1] = "  " .. vim.fs.basename(cs_target) .. "（新建方法）"
+  end
+  if opts.summary_extra then
+    summary_lines[#summary_lines] = nil
+    for _, line in ipairs(opts.summary_extra) do
+      summary_lines[#summary_lines + 1] = line
+    end
+  end
+
+  local actions = {
+    { key = "confirm", label = "确认生成" },
+    { key = "diff", label = "查看代码差异" },
+    { key = "back", label = "返回上一步" },
+    { key = "cancel", label = "取消" },
+  }
+
+  local function run()
     local xaml_buf = editable_buf(ctx.xaml)
     if not xaml_buf then
       return
     end
     local cs_buf
+    local cs_plan
     if cs_target and cs_lines then
+      cs_plan = build_cs_plan(cs_target, cs_lines, opts.usings)
+      if not cs_plan then
+        warn("无法定位 C# 类结束位置：" .. vim.fs.basename(cs_target))
+        return
+      end
       cs_buf = editable_buf(cs_target)
       if not cs_buf then
         return
@@ -687,26 +830,32 @@ local function apply_edits(ctx, item, attr, attr_value, cs_target, cs_lines, sum
     local updated, s_line, e_line = M.build_xaml_attr_edit(cur_lines, item, attr, attr_value)
     vim.bo[xaml_buf].buflisted = true
     api.nvim_buf_set_lines(xaml_buf, s_line - 1, e_line, false, updated)
+    if opts.extra_attr then
+      local cur2 = api.nvim_buf_get_lines(xaml_buf, 0, -1, false)
+      local u2, s2, e2 = M.build_xaml_attr_edit(cur2, item, opts.extra_attr.attr, opts.extra_attr.value)
+      vim.bo[xaml_buf].buflisted = true
+      api.nvim_buf_set_lines(xaml_buf, s2 - 1, e2, false, u2)
+    end
 
-    if cs_buf and cs_lines then
-      local cs_text = table.concat(api.nvim_buf_get_lines(cs_buf, 0, -1, false), "\n")
-      local insert_row, indent = M.find_class_insert_row(cs_text)
-      if not insert_row then
-        warn("无法定位 C# 类结束位置：" .. vim.fs.basename(cs_target))
-      else
-        local indented = { "" }
-        for _, line in ipairs(cs_lines) do
-          indented[#indented + 1] = line == "" and "" or (indent .. line)
-        end
+    if cs_buf and cs_plan then
+      if #cs_plan.usings > 0 then
         vim.bo[cs_buf].buflisted = true
-        api.nvim_buf_set_lines(cs_buf, insert_row, insert_row, false, indented)
-        if api.nvim_get_current_buf() ~= cs_buf then
-          vim.cmd("sbuffer " .. cs_buf)
-        end
-        api.nvim_win_set_cursor(0, { insert_row + #indented - 1, #indent + 4 })
-        info(("已更新 %s 并生成方法于 %s（请检查并保存）"):format(vim.fs.basename(ctx.xaml), vim.fs.basename(cs_target)))
-        return
+        api.nvim_buf_set_lines(cs_buf, cs_plan.using_row, cs_plan.using_row, false, cs_plan.usings)
+        -- 插入 using 后成员插入行需要下移
+        cs_plan.insert_row = cs_plan.insert_row + #cs_plan.usings
       end
+      local indented = { "" }
+      for _, line in ipairs(cs_plan.lines) do
+        indented[#indented + 1] = line == "" and "" or (cs_plan.indent .. line)
+      end
+      vim.bo[cs_buf].buflisted = true
+      api.nvim_buf_set_lines(cs_buf, cs_plan.insert_row, cs_plan.insert_row, false, indented)
+      if api.nvim_get_current_buf() ~= cs_buf then
+        vim.cmd("sbuffer " .. cs_buf)
+      end
+      api.nvim_win_set_cursor(0, { cs_plan.insert_row + #indented - 1, #cs_plan.indent + 4 })
+      info(("已更新 %s 并生成方法于 %s（请检查并保存）"):format(vim.fs.basename(ctx.xaml), vim.fs.basename(cs_target)))
+      return
     end
 
     if api.nvim_get_current_buf() ~= xaml_buf then
@@ -714,7 +863,70 @@ local function apply_edits(ctx, item, attr, attr_value, cs_target, cs_lines, sum
     end
     api.nvim_win_set_cursor(0, { s_line, 0 })
     info(("已写入 %s=\"%s\" 到 %s"):format(attr, attr_value, vim.fs.basename(ctx.xaml)))
-  end)
+  end
+
+  local function preview()
+    vim.ui.select(actions, {
+      prompt = "4/4 确认绑定\n" .. table.concat(summary_lines, "\n"),
+      format_item = function(a)
+        return a.label
+      end,
+    }, function(choice)
+      if not choice then
+        return
+      end
+      if choice.key == "confirm" then
+        return run()
+      elseif choice.key == "diff" then
+        local xaml_buf = vim.fn.bufnr(ctx.xaml)
+        local cur_lines
+        if xaml_buf >= 0 and api.nvim_buf_is_loaded(xaml_buf) then
+          cur_lines = api.nvim_buf_get_lines(xaml_buf, 0, -1, false)
+        else
+          cur_lines = vim.split(read_text(ctx.xaml), "\n", { plain = true })
+        end
+        local ok, updated, s_line = pcall(M.build_xaml_attr_edit, cur_lines, item, attr, attr_value)
+        local diff = { "--- a/" .. vim.fs.basename(ctx.xaml), "+++ b/" .. vim.fs.basename(ctx.xaml) }
+        if ok then
+          for l = item.start_line, item.end_line do
+            diff[#diff + 1] = "-" .. (cur_lines[l] or "")
+          end
+          for _, line in ipairs(updated) do
+            diff[#diff + 1] = "+" .. line
+          end
+          if opts.extra_attr then
+            local ok2, u2 = pcall(M.build_xaml_attr_edit, updated, item, opts.extra_attr.attr, opts.extra_attr.value)
+            if ok2 then
+              for _, line in ipairs(u2) do
+                diff[#diff + 1] = "+" .. line
+              end
+            end
+          end
+        end
+        if cs_target and cs_lines then
+          diff[#diff + 1] = ""
+          diff[#diff + 1] = "--- a/" .. vim.fs.basename(cs_target)
+          diff[#diff + 1] = "+++ b/" .. vim.fs.basename(cs_target)
+          if opts.usings then
+            for _, ns in ipairs(opts.usings) do
+              diff[#diff + 1] = "+using " .. ns .. ";"
+            end
+          end
+          local indent = "    "
+          for _, line in ipairs(cs_lines) do
+            diff[#diff + 1] = "+" .. (line == "" and "" or indent .. line)
+          end
+        end
+        show_diff(diff, preview)
+      elseif choice.key == "back" then
+        if opts.back then
+          opts.back()
+        end
+      end
+    end)
+  end
+
+  preview()
 end
 
 local function choose_command(ctx, item)
@@ -777,24 +989,90 @@ local function choose_command(ctx, item)
         if not method:match("^[%a_][%w_]*$") then
           return warn("请输入有效的 C# 方法名")
         end
-        local cmd_name = method:gsub("Async$", "") .. "Command"
-        local binding = "{Binding " .. cmd_name .. "}"
-        local cs_lines = {
-          "[RelayCommand]",
-          ("private void %s()"):format(method),
-          "{",
-          "    // TODO",
-          "}",
+        local kinds = {
+          { key = "sync", label = "同步方法  void " .. method .. "()" },
+          { key = "async", label = "异步方法  Task " .. (method:match("Async$") and method or method .. "Async") .. "()" },
+          {
+            key = "can_execute",
+            label = "同步方法 + CanExecute（可执行检查）",
+          },
         }
-        apply_edits(
-          ctx,
-          item,
-          "Command",
-          binding,
-          ctx.viewmodel,
-          cs_lines,
-          ("在 %s 新建 [RelayCommand] %s() 并绑定 %s"):format(vim.fs.basename(ctx.viewmodel), method, binding)
-        )
+        vim.ui.select(kinds, {
+          prompt = "3/4 选择命令形态",
+          format_item = function(k)
+            return k.label
+          end,
+        }, function(kind)
+          if not kind then
+            return
+          end
+          vim.ui.input({ prompt = "3/4 CommandParameter（可选，直接回车跳过）：" }, function(param)
+            param = vim.trim(param or "")
+            local async = kind.key == "async"
+            local base = method:gsub("Async$", "")
+            local real_method = async and (base .. "Async") or base
+            local cmd_name = base .. "Command"
+            local attribute = "[RelayCommand]"
+            local cs_lines
+            if kind.key == "can_execute" then
+              attribute = ('[RelayCommand(CanExecute = nameof(%sCanExecute))]'):format(base)
+              cs_lines = {
+                attribute,
+                ("private void %s()"):format(real_method),
+                "{",
+                "    // TODO",
+                "}",
+                "",
+                ("private bool %sCanExecute() => true; // TODO"):format(base),
+              }
+            elseif async then
+              cs_lines = {
+                attribute,
+                ("private async Task %s()"):format(real_method),
+                "{",
+                "    // TODO",
+                "    await Task.CompletedTask;",
+                "}",
+              }
+            else
+              cs_lines = {
+                attribute,
+                ("private void %s()"):format(real_method),
+                "{",
+                "    // TODO",
+                "}",
+              }
+            end
+
+            local usings = async and { "System.Threading.Tasks" } or nil
+            local summary_extra = {}
+            if param ~= "" then
+              summary_extra[#summary_extra + 1] = "  CommandParameter=\"" .. param .. "\""
+            end
+
+            apply_edits(
+              ctx,
+              item,
+              "Command",
+              "{Binding " .. cmd_name .. "}",
+              ctx.viewmodel,
+              cs_lines,
+              ("在 %s 新建 [RelayCommand] %s() 并绑定 {Binding %s}"):format(
+                vim.fs.basename(ctx.viewmodel),
+                real_method,
+                cmd_name
+              ),
+              {
+                usings = usings,
+                summary_extra = summary_extra,
+                back = function()
+                  choose_command(ctx, item)
+                end,
+                extra_attr = param ~= "" and { attr = "CommandParameter", value = param } or nil,
+              }
+            )
+          end)
+        end)
       end)
     end
   end)
@@ -805,69 +1083,134 @@ local function choose_event_handler(ctx, item, ev)
   local handlers = M.collect_event_handlers(cb_text)
   local options = {}
   if ctx.code_behind then
-    options[#options + 1] = { create = true, label = "新建事件处理器方法…" }
+    options[#options + 1] = { create = true, label = "自动创建 " .. (item.name and (item.name .. "_") or "On") .. ev.name }
   end
+  options[#options + 1] = { manual = true, label = "输入自定义函数名称…" }
+  local compatible = 0
   for _, h in ipairs(handlers) do
-    options[#options + 1] = { name = h, label = h }
+    if M.handler_compatible(ev.args, h.args) then
+      compatible = compatible + 1
+      options[#options + 1] = { name = h.name, label = h.name .. (#h.args > 0 and ("  (" .. h.args .. ")") or "  (object sender)") }
+    end
+  end
+  if compatible == 0 and #handlers > 0 then
+    options[#options + 1] = { force_all = true, label = "显示参数不兼容的已有函数…" }
   end
   if #options == 0 then
     options[#options + 1] = { manual = true, label = "仅写入 XAML 事件名…" }
   end
 
-  vim.ui.select(options, {
-    prompt = ("3/4 事件处理器 · %s.%s"):format(item.name or item.tag, ev.name),
-    format_item = function(o)
-      return o.label
-    end,
-  }, function(sel)
-    if not sel then
-      return
-    end
-    if sel.name then
-      return apply_edits(
-        ctx,
-        item,
-        ev.name,
-        sel.name,
-        nil,
-        nil,
-        ("写入 %s=\"%s\" 到 %s"):format(ev.name, sel.name, vim.fs.basename(ctx.xaml))
-      )
-    end
-    local suggested = (item.name and (item.name .. "_" .. ev.name)) or ("On" .. suggest_identifier(item, "") .. ev.name)
-    vim.ui.input({ prompt = "3/4 输入事件处理器方法名：", default = suggested }, function(name)
-      name = vim.trim(name or "")
-      if not name:match("^[%a_][%w_]*$") then
-        return warn("请输入有效的 C# 方法名")
+  local function open_select(show_all)
+    vim.ui.select(options, {
+      prompt = ("3/4 事件处理器 · %s.%s（参数 %s）"):format(item.name or item.tag, ev.name, ev.args or "RoutedEventArgs"),
+      format_item = function(o)
+        return o.label
+      end,
+    }, function(sel)
+      if not sel then
+        return
       end
-      if sel.manual or not ctx.code_behind then
+      if sel.force_all then
+        -- 展示被兼容性过滤掉的函数（标明不匹配）
+        local all = {}
+        all[#all + 1] = { back = true, label = "← 返回" }
+        for _, h in ipairs(handlers) do
+          all[#all + 1] = {
+            name = h.name,
+            label = h.name .. (#h.args > 0 and ("  (" .. h.args .. ")") or "  (object sender)")
+              .. (M.handler_compatible(ev.args, h.args) and "" or "  ⚠ 参数不匹配"),
+          }
+        end
+        vim.ui.select(all, {
+          prompt = "3/4 全部已有函数",
+          format_item = function(o)
+            return o.label
+          end,
+        }, function(pick)
+          if not pick then
+            return
+          end
+          if pick.back then
+            return open_select(show_all)
+          end
+          return apply_edits(
+            ctx,
+            item,
+            ev.name,
+            pick.name,
+            nil,
+            nil,
+            ("写入 %s=\"%s\" 到 %s"):format(ev.name, pick.name, vim.fs.basename(ctx.xaml)),
+            { back = function()
+              open_select(show_all)
+            end }
+          )
+        end)
+        return
+      end
+      if sel.name then
         return apply_edits(
           ctx,
           item,
           ev.name,
-          name,
+          sel.name,
           nil,
           nil,
-          ("写入 %s=\"%s\" 到 %s"):format(ev.name, name, vim.fs.basename(ctx.xaml))
+          ("写入 %s=\"%s\" 到 %s"):format(ev.name, sel.name, vim.fs.basename(ctx.xaml)),
+          { back = function()
+            open_select(show_all)
+          end }
         )
       end
-      local cs_lines = {
-        ("private void %s(object sender, %s e)"):format(name, ev.args or "RoutedEventArgs"),
-        "{",
-        "    // TODO",
-        "}",
-      }
-      apply_edits(
-        ctx,
-        item,
-        ev.name,
-        name,
-        ctx.code_behind,
-        cs_lines,
-        ("在 %s 新建 %s 并绑定 %s"):format(vim.fs.basename(ctx.code_behind), name, ev.name)
-      )
+      local suggested = (item.name and (item.name .. "_" .. ev.name)) or ("On" .. suggest_identifier(item, "") .. ev.name)
+      vim.ui.input({ prompt = "3/4 输入事件处理器方法名：", default = suggested }, function(name)
+        name = vim.trim(name or "")
+        if not name:match("^[%a_][%w_]*$") then
+          return warn("请输入有效的 C# 方法名")
+        end
+        if sel.manual or not ctx.code_behind then
+          return apply_edits(
+            ctx,
+            item,
+            ev.name,
+            name,
+            nil,
+            nil,
+            ("写入 %s=\"%s\" 到 %s"):format(ev.name, name, vim.fs.basename(ctx.xaml)),
+            { back = function()
+              open_select(show_all)
+            end }
+          )
+        end
+        local args_type = ev.args or "RoutedEventArgs"
+        local short = args_type:match("([^%.]+)$") or args_type
+        local ns = args_type:match("^(.*)%.[^%.]+$")
+        local cs_lines = {
+          ("private void %s(object sender, %s e)"):format(name, short),
+          "{",
+          "    // TODO",
+          "}",
+        }
+        apply_edits(
+          ctx,
+          item,
+          ev.name,
+          name,
+          ctx.code_behind,
+          cs_lines,
+          ("在 %s 新建 %s(object sender, %s e) 并绑定 %s"):format(vim.fs.basename(ctx.code_behind), name, short, ev.name),
+          {
+            usings = ns and { ns } or nil,
+            back = function()
+              open_select(show_all)
+            end,
+          }
+        )
+      end)
     end)
-  end)
+  end
+
+  open_select(false)
 end
 
 local function choose_target_action(ctx, item)
@@ -904,6 +1247,14 @@ local function choose_target_action(ctx, item)
       end)
     end
   end)
+end
+
+--- 供控件插入向导复用：对一个控件条目直接进入「事件 / Command」绑定步骤
+--- @param ctx table resolve_context() 的结果
+--- @param item table collect_controls() 的控件条目
+function M.wizard_bind(ctx, item)
+  ctx.xaml_snapshot = read_text(ctx.xaml)
+  choose_target_action(ctx, item)
 end
 
 --- 主入口：:WpfConnect [控件过滤名] / <leader>Ws
