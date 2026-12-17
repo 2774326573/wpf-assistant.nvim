@@ -395,10 +395,31 @@ local function csproj_segments(project)
   return framework, arch
 end
 
---- 状态栏指示：WPF │ NET 8 │ Release │ x64；无 csproj 时退化为 WPF │ 配置
-function M.statusline()
+--- 状态栏指示：WPF │ NET 8 │ Release │ x64；无项目或缓存未就绪时返回空串（默认绝不阻塞主线程）
+--- @param opts? { sync?: boolean }
+function M.statusline(opts)
+  opts = opts or {}
+  local root = core.project_root()
+  if not root or root == "" then
+    return ""
+  end
+  if not opts.sync then
+    local index = require("wpf-assistant.index")
+    local cached = index.peek(root)
+    if not cached then
+      if core.is_project_root(root) then
+        index.search(root, function()
+          pcall(vim.cmd, "redrawstatus")
+        end)
+      end
+      return ""
+    end
+    if #cached == 0 then
+      return ""
+    end
+  end
   local ok, ctx = pcall(M.context)
-  if not ok then
+  if not ok or (not ctx.target and not ctx.project) then
     return ""
   end
   local segments = { "WPF" }

@@ -250,8 +250,14 @@ check('events.collect_current lists bindings with handler status', function()
   eq(by_key['VmButton.Command'].exists, true)
   eq(by_key['VmBad.Command'].exists, false)
 
-  -- 状态栏指示
+  -- 状态栏指示（默认非阻塞：冷缓存先返回空串并触发异步预热，就绪后返回完整指示）
   local build_manager = require('wpf-assistant.build_manager')
+  local index = require('wpf-assistant.index')
+  index.clear()
+  eq(build_manager.statusline(), '')
+  truthy(vim.wait(3000, function()
+    return build_manager.statusline() ~= ''
+  end, 10), 'statusline should populate asynchronously after warmup')
   local statusline = build_manager.statusline()
   truthy(statusline:find('WPF', 1, true) ~= nil, 'statusline should include WPF: ' .. statusline)
   truthy(statusline:find('NET 8', 1, true) ~= nil, 'statusline should include framework: ' .. statusline)
@@ -331,6 +337,26 @@ check('build context honors remembered configuration per project', function()
   -- 状态栏即时反映模式
   truthy(build_manager.statusline():find('Release', 1, true) ~= nil, 'statusline should show Release')
   core.clear_project_root()
+end)
+
+check('statusline stays empty and does not scan non-project directories', function()
+  local empty_dir = temp_dir('non-project')
+  local old_cwd = vim.fn.getcwd()
+  local core = require('wpf-assistant.core')
+  local index = require('wpf-assistant.index')
+  local build_manager = require('wpf-assistant.build_manager')
+  core.clear_project_root()
+  index.clear()
+  vim.cmd.cd(empty_dir)
+  eq(build_manager.statusline(), '')
+  vim.wait(30, function() return index.peek(core.project_root()) ~= nil end, 5)
+  eq(index.peek(core.project_root()), nil)
+  eq(build_manager.statusline({ sync = true }), '')
+  eq(core.is_system_dir(empty_dir .. '/Views/Windows'), false)
+  if vim.fn.has('win32') == 1 then
+    eq(core.is_system_dir(vim.env.SystemRoot or 'C:/Windows'), true)
+  end
+  vim.cmd.cd(old_cwd)
 end)
 
 io.stdout:write(string.format('\n%d passed, %d failed\n', passed, #failures))

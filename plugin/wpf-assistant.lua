@@ -305,7 +305,7 @@ command("WpfSelectBuildMode", function()
 end, { desc = "切换构建模式（与 :WpfConfiguration 相同，对齐 Qt 键位）" })
 
 command("WpfStatusline", function()
-  local value = require("wpf-assistant.build_manager").statusline()
+  local value = require("wpf-assistant.build_manager").statusline({ sync = true })
   vim.notify("WPF 状态栏：" .. (value ~= "" and value or "无项目"), vim.log.levels.INFO)
 end, { desc = "显示当前状态栏构建指示内容" })
 

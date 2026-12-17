@@ -10,20 +10,93 @@ local config = require("wpf-assistant.config")
 local history = require("wpf-assistant.history")
 local system = require("wpf-assistant.system")
 
--- 遍历项目时跳过的目录（构建产物/依赖/版本控制）
+local function now_ms()
+  return (vim.uv or vim.loop).hrtime() / 1e6
+end
+
+local function path_key(path)
+  local normalized = vim.fs.normalize(path):gsub("/+$", "")
+  if normalized == "" then
+    normalized = "/"
+  end
+  return vim.fn.has("win32") == 1 and normalized:lower() or normalized
+end
+
+-- 遍历项目时按目录名跳过的目录（构建产物/依赖/版本控制）
 M.skip_dirs = {
   ".git",
   ".vs",
   ".vscode",
   ".idea",
   ".zcode",
+  ".nuget",
+  ".cache",
   "bin",
   "obj",
   "node_modules",
   "packages",
   "TestResults",
   ".venv",
+  "$Recycle.Bin",
+  "System Volume Information",
 }
+
+local function build_system_dir_set()
+  local set = {}
+  local function add(p)
+    if type(p) == "string" and p ~= "" then
+      set[path_key(p)] = true
+    end
+  end
+  if vim.fn.has("win32") == 1 then
+    local sys_drive = (vim.env.SystemDrive or "C:"):gsub("[/\\]+$", "")
+    add(vim.env.SystemRoot or (sys_drive .. "/Windows"))
+    add(vim.env.ProgramFiles or (sys_drive .. "/Program Files"))
+    add(vim.env["ProgramFiles(x86)"] or (sys_drive .. "/Program Files (x86)"))
+    add(vim.env.ProgramData or (sys_drive .. "/ProgramData"))
+    if vim.env.USERPROFILE and vim.env.USERPROFILE ~= "" then
+      add(vim.fs.joinpath(vim.env.USERPROFILE, "AppData"))
+    end
+    add(vim.env.APPDATA)
+    add(vim.env.LOCALAPPDATA)
+  end
+  return set
+end
+
+local system_dir_set = build_system_dir_set()
+
+--- 判断完整目录路径是否为操作系统/用户数据目录（按完整路径匹配，避免误伤项目内的 Views/Windows 等目录）
+--- @param full_path string|nil
+--- @return boolean
+function M.is_system_dir(full_path)
+  if type(full_path) ~= "string" or full_path == "" then
+    return false
+  end
+  return system_dir_set[path_key(full_path)] == true
+end
+
+--- 将跳过目录列表构建为小写哈希集合（大小写不敏感）
+--- @param skip? string[]
+--- @return table<string, boolean>
+function M.build_skip_set(skip)
+  local set = {}
+  for _, dir in ipairs(skip or M.skip_dirs) do
+    set[tostring(dir):lower()] = true
+  end
+  return set
+end
+
+--- 判断目录名是否应跳过（大小写不敏感）
+--- @param name string
+--- @param skip_set? table<string, boolean>
+--- @return boolean
+function M.should_skip_dir(name, skip_set)
+  if type(name) ~= "string" or name == "" then
+    return false
+  end
+  local set = skip_set or M.build_skip_set()
+  return set[name:lower()] == true
+end
 
 --- 生成按扩展名匹配的谓词，供 vim.fs.find / vim.fs.root 使用
 --- @param extensions string[] 不含点的扩展名，大小写不敏感
@@ -50,12 +123,15 @@ function M.find_by_extension(root, extensions, opts)
   end
   local matcher = M.extension_matcher(extensions)
   local limit = opts.limit or math.huge
-  local skip = opts.skip or M.skip_dirs
+  local skip_set = M.build_skip_set(opts.skip)
   local found = {}
   local iterator = vim.fs.dir(root, {
-    depth = math.huge,
+    depth = opts.depth or math.huge,
     skip = function(dir)
-      return not vim.tbl_contains(skip, vim.fs.basename(dir))
+      if skip_set[vim.fs.basename(dir):lower()] then
+        return false
+      end
+      return not M.is_system_dir(vim.fs.joinpath(root, dir))
     end,
   })
   local async = require("wpf-assistant.async")
@@ -125,7 +201,7 @@ function M.project_root()
   local cwd = vim.fn.getcwd()
   local memo = vim.b[buffer].wpf_root_lookup
   if memo and memo.source == source and memo.cwd == cwd and memo.version == index.version
-    and vim.uv.now() - memo.time < 15000 then return memo.root end
+    and now_ms() - memo.time < 15000 then return memo.root end
   -- Walk each ancestor once, preserving solution precedence over a nearer project.
   local dir = system.is_dir(source) and source or vim.fs.dirname(source)
   local solution, project
@@ -146,9 +222,51 @@ function M.project_root()
   end
   local root = solution or project or cwd
   vim.b[buffer].wpf_root_lookup = {
-    source = source, cwd = cwd, version = index.version, root = root, time = vim.uv.now(),
+    source = source,
+    cwd = cwd,
+    version = index.version,
+    root = root,
+    has_marker = (solution or project) ~= nil,
+    time = now_ms(),
   }
   return root
+end
+
+--- 判断目录是否为已确认的 WPF/.NET 项目根（非递归，用于状态栏等热路径避免回退到普通目录后全树扫描）
+--- @param root string|nil
+--- @return boolean
+function M.is_project_root(root)
+  if type(root) ~= "string" or root == "" or not system.is_dir(root) then
+    return false
+  end
+  local target_key = path_key(root)
+  local buffer = vim.api.nvim_get_current_buf()
+  local cached = vim.b[buffer].wpf_assistant_root
+  if type(cached) == "string" and cached ~= "" and path_key(cached) == target_key then
+    return true
+  end
+  if type(M._active_root) == "string" and M._active_root ~= "" and path_key(M._active_root) == target_key then
+    return true
+  end
+  local index = require("wpf-assistant.index")
+  local memo = vim.b[buffer].wpf_root_lookup
+  if memo and memo.version == index.version and now_ms() - memo.time < 15000 and path_key(memo.root) == target_key then
+    return memo.has_marker == true
+  end
+  local scan = (vim.uv or vim.loop).fs_scandir(root)
+  while scan do
+    local name, kind = (vim.uv or vim.loop).fs_scandir_next(scan)
+    if not name then
+      break
+    end
+    if kind == "file" then
+      local lower = name:lower()
+      if lower:match("%.slnx?$") or lower:match("%.csproj$") then
+        return true
+      end
+    end
+  end
+  return false
 end
 
 --- 项目内所有 .csproj（已跳过 bin/obj 等目录）

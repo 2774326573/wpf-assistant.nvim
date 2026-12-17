@@ -306,8 +306,11 @@ local function normalize_dir(path)
   return absolute
 end
 
+local core_skip_set = core.build_skip_set()
+
 local function is_ignored_scan_dir(lower)
   return ignored_scan_dirs[lower]
+    or core_skip_set[lower]
     or lower:match("^build[_%-]") ~= nil
     or lower:match("^%.build") ~= nil
     or lower:match("^cmake%-build") ~= nil
@@ -334,7 +337,10 @@ local function scan_one_dir(node, max_depth, max_entries, visited_entries)
         has_csproj = true
       end
     elseif kind == "directory" and node.depth < max_depth and not is_ignored_scan_dir(lower) then
-      child_dirs[#child_dirs + 1] = node.path .. "/" .. name
+      local child = node.path .. "/" .. name
+      if not core.is_system_dir(child) then
+        child_dirs[#child_dirs + 1] = child
+      end
     end
     if visited_entries >= max_entries then
       break

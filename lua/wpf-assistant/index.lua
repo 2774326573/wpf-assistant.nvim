@@ -1,9 +1,14 @@
 -- One snapshot per root. Interactive callers share an in-flight search.
 local M = { version = 0 }
 local cache, pending = {}, {}
+local uv = vim.uv or vim.loop
+local function now_ms()
+  return uv.hrtime() / 1e6
+end
+
 local function snapshot(root)
   local entry = cache[root]
-  if entry and vim.uv.now() - entry.time < 15000 then
+  if entry and now_ms() - entry.time < 15000 then
     return entry.files
   end
   cache[root] = nil
@@ -14,8 +19,15 @@ local function save(root, files)
   if vim.tbl_count(cache) >= 16 then
     cache = {}
   end
-  cache[root] = { time = vim.uv.now(), files = files }
+  cache[root] = { time = now_ms(), files = files }
   return files
+end
+
+--- 只读查询有效缓存快照，不会触发扫描
+--- @param root string
+--- @return string[]|nil
+function M.peek(root)
+  return snapshot(root)
 end
 
 local extensions = { "csproj", "sln", "slnx" }
@@ -50,7 +62,8 @@ function M.clear()
   end
 end
 
-function M.search(root, callback)
+function M.search(root, callback, opts)
+  opts = opts or {}
   local cached = snapshot(root)
   if cached then
     return callback(cached)
@@ -62,6 +75,9 @@ function M.search(root, callback)
   local task = { callback }
   pending[root] = task
   local core = require("wpf-assistant.core")
+  local max_depth = math.max(1, math.floor(tonumber(opts.depth) or 12))
+  local max_entries = math.max(1, math.floor(tonumber(opts.max_entries) or 100000))
+  local skip_set = core.build_skip_set(core.skip_dirs)
   local function finish(files)
     if pending[root] ~= task then
       return
@@ -75,9 +91,12 @@ function M.search(root, callback)
   -- On Windows process creation costs more than a small tree walk. Yield
   -- between batches, handing larger trees to rg. Resume the iterator on error.
   local iter = vim.fs.dir(root, {
-    depth = math.huge,
+    depth = max_depth,
     skip = function(path)
-      return not vim.tbl_contains(core.skip_dirs, vim.fs.basename(path))
+      if skip_set[vim.fs.basename(path):lower()] then
+        return false
+      end
+      return not core.is_system_dir(vim.fs.joinpath(root, path))
     end,
   })
   local matches, partial = core.extension_matcher(extensions), {}
@@ -88,13 +107,16 @@ function M.search(root, callback)
     if pending[root] ~= task then
       return
     end
+    if count >= max_entries then
+      return finish(partial)
+    end
     if not tried and count >= threshold then
       tried = true
       if vim.fn.executable("rg") == 1 then
         return use_rg()
       end
     end
-    local started = vim.uv.hrtime()
+    local started = uv.hrtime()
     for _ = 1, 128 do
       local name, kind = iter()
       if not name then
@@ -104,19 +126,22 @@ function M.search(root, callback)
       if kind == "file" and matches(name) then
         partial[#partial + 1] = vim.fs.joinpath(root, name)
       end
-      if vim.uv.hrtime() - started >= 2000000 then
+      if count >= max_entries then
+        return finish(partial)
+      end
+      if uv.hrtime() - started >= 2000000 then
         break
       end
     end
     vim.schedule(step)
   end
   use_rg = function()
-    local args = { "rg", "--files", "--hidden", "--no-ignore", "--null", "--threads", "2" }
+    local args = { "rg", "--files", "--hidden", "--no-ignore", "--null", "--threads", "2", "--max-depth", tostring(max_depth) }
     for _, ext in ipairs(extensions) do
       vim.list_extend(args, { "--iglob", "*." .. ext })
     end
     for _, dir in ipairs(core.skip_dirs) do
-      vim.list_extend(args, { "-g", "!" .. dir .. "/" })
+      vim.list_extend(args, { "--iglob", "!" .. dir .. "/" })
     end
     local ok, proc = pcall(
       vim.system,
@@ -127,6 +152,9 @@ function M.search(root, callback)
           return
         end
         task.process = nil
+        if res.code == 124 or (res.signal and res.signal ~= 0) then
+          return finish(partial)
+        end
         if res.code ~= 0 and res.code ~= 1 then
           return vim.schedule(step)
         end
