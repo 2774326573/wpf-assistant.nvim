@@ -8,7 +8,8 @@ Neovim 的 .NET / WPF 项目助手，功能布局参考 [qt-assistant.nvim](http
 - **项目管理**：`dotnet new` 模板新建工程（WPF / MVVM / 类库 / 控制台 / xUnit），自动建解决方案并加入项目、可选测试工程、可选 `dotnet restore`；选择启动项目、把已有 `.csproj` 加入解决方案、查看工程信息
 - **XAML 生成**：Window / UserControl / Page / ResourceDictionary / MVVM View 模板，自动推导根命名空间并生成 `xaml.cs` code-behind（View 还会生成 `ViewModel` 并挂 `DataContext`）
 - **代码生成**：新建普通 C# 类（自动推导命名空间，老式 `.csproj` 自动登记）
-- **设计器集成**：复用你已有的 `:XamlDesigner` 命令（如 `csharp.lua` 里的实现），没有时按配置/探测到的可执行文件以独立进程拉起
+- **设计器集成**：复用 `:XamlDesigner` 或通过 LeXtudio 后端拉起独立 `Demo.XamlDesigner.exe`；工具箱已支持 **9 大中文分类、搜索过滤、展开/收起、纯 WPF 矢量图标与自定义控件智能匹配**；选中 `.xaml` 后直接调用设计器（不强制在 Neovim 内打开缓冲区），选择列表顶部可选“直接打开空白设计器”。LeXtudio 后端已改为分批异步扫描托管 DLL、跳过框架/资源程序集，已有构建产物时跳过重复 `dotnet build`
+- **控件插入与属性编辑**：`:WpfInsertWidget`（`<leader>wi`）为**分类双栏面板**（左栏 7 大分类 + `/` 搜索过滤 + 折叠，右栏属性草稿 + 枚举属性行内下拉 + `Grid` 行/列占用预览 + 实时 XAML 预览，已移除旧五步向导）；`:WpfWidgetProperties`（`<leader>wv`）对枚举属性使用下拉选择、非枚举属性保留手动输入；`:WpfWidgets`（`<leader>wI`）管理层级树、定位、重命名、移动、复制、删除与检查
 - **构建管理**：restore / build（Debug / Release）/ build+run / run / watch / publish / test / pack / clean / format，全部在底部终端分栏异步执行，退出码以通知返回
 - **目标与配置**：构建目标（`.sln`/`.slnx`/`.csproj`）与 Debug/Release 可按项目记忆；`publish` 的 RID、self-contained、输出目录可配置
 - **任务历史**：每个项目根记录最近任务，选择后原样重跑
@@ -213,6 +214,7 @@ require("wpf-assistant").setup({
 | `:WpfNewXaml [kind] [name]` | 新建 XAML（`window` `usercontrol` `page` `resource_dictionary` `view`） |
 | `:WpfNewClass [Name]` | 新建 C# 类 |
 | `:WpfGenerateClass` / `:WpfGenerateView` | 为当前 XAML 生成 code-behind / ViewModel |
+| `:WpfInsertWidget` / `:WpfWidgets` / `:WpfWidgetProperties` | 分类双栏插入面板（枚举下拉 + `Grid` 预览） / 控件管理器 / 属性编辑 |
 | `:WpfDesigner [project.csproj]` / `:WpfHotReload [project.csproj]` | 用独立设计器打开当前 XAML / 启动运行时 XAML 热重载 |
 | `:WpfEditXaml` / `:WpfSwitch` | 编辑/选择 XAML · 在 XAML / Code-behind / ViewModel 间切换 |
 | `:WpfConnect [控件]` | 控件绑定助手（MVVM Command / Code-behind 事件） |
@@ -302,6 +304,32 @@ require("wpf-assistant").setup({
   WPF 应用若在 `App` 构造前抛异常会静默退出，先在终端 `:WpfRun` 跑一次确认
 - **OmniSharp 不解析工程**：多为未还原（缺 `obj/project.assets.json`）——`:WpfRestore` 还原，
   再用 `:WpfLsp` 确认状态；也可同时装 `roslyn_ls`（`dotnet tool install -g roslyn-language-server`）
+
+## 界面截图
+
+### 独立 XAML 设计器（分类 + 搜索 + 矢量图标）
+![Xaml Designer Toolbox](docs/images/xaml-designer-toolbox.png)
+
+### Neovim 双栏控件插入面板（`:WpfInsertWidget`）
+![WPF Insert Panel](docs/images/nvim-wpf-insert-panel.png)
+
+### Neovim 控件管理器（`:WpfWidgets`）
+![WPF Widgets Manager](docs/images/nvim-wpf-widgets.png)
+
+## 测试与验证
+
+在插件目录下运行：
+
+```powershell
+nvim --headless -n -i NONE -u tests/minimal_init.lua -c "lua dofile('tests/run.lua')"
+nvim --headless -u NONE -i NONE -n -l scripts/qt_parity_test.lua
+nvim --headless -u NONE -i NONE -n -l scripts/environment_test.lua
+```
+
+最近一次验证结果（2026-12-21）：
+- `tests/run.lua`：**14 passed, 0 failed**（含 `property_dropdown`、`widget_panel`、`designer.select`、`lextudio._should_skip_dll`）
+- `scripts/qt_parity_test.lua`：**WPF Qt-parity tests passed**
+- `scripts/environment_test.lua`：**WPF environment checks passed**
 
 ## 许可证
 

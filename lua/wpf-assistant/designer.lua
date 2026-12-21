@@ -30,6 +30,24 @@ local function notify_missing()
   )
 end
 
+--- 直接启动独立 XAML 设计器（无需先打开或选择 .xaml 文件）
+--- @return boolean
+function M.launch()
+  if vim.fn.has("win32") ~= 1 then
+    core.warn("WPF 设计器仅支持 Windows")
+    return false
+  end
+  local exe = M.path()
+  if not exe then
+    notify_missing()
+    return false
+  end
+  exe = vim.fn.exepath(exe) ~= "" and vim.fn.exepath(exe) or exe
+  vim.system({ exe }, { detach = true, cwd = vim.fn.fnamemodify(exe, ":p:h") })
+  core.info(("已直接打开 XAML 设计器：%s"):format(exe))
+  return true
+end
+
 --- 打开指定 XAML（默认当前缓冲区）
 --- @param file? string
 --- @return boolean
@@ -68,26 +86,41 @@ function M.open(file)
   return true
 end
 
---- 从项目里挑一个 XAML，然后交给回调（默认打开设计器）
+--- 从项目里挑一个 XAML，然后交给回调（默认打开设计器；顶部可选直接打开空白设计器）
 function M.select(callback)
   local root = core.project_root()
   local files = require("wpf-assistant.file_manager").xaml_files(root)
+  local default_cb = callback == nil
   if #files == 0 then
+    if default_cb then
+      return M.launch()
+    end
     core.error(("项目中没有找到 .xaml 或 .axaml 文件（%s）"):format(root))
     return
   end
   callback = callback or function(file)
-    vim.cmd("edit " .. vim.fn.fnameescape(file))
     M.open(file)
   end
-  vim.ui.select(files, {
+  local choices = {}
+  if default_cb then
+    choices[#choices + 1] = { blank = true, label = "直接打开空白设计器（不加载文件）" }
+  end
+  for _, file in ipairs(files) do
+    choices[#choices + 1] = { file = file, label = system.relpath(root, file) }
+  end
+  vim.ui.select(choices, {
     prompt = "选择要打开的 XAML：",
-    format_item = function(file)
-      return system.relpath(root, file)
+    format_item = function(item)
+      return item.label
     end,
-  }, function(file)
-    if file then
-      callback(file)
+  }, function(item)
+    if not item then
+      return
+    end
+    if item.blank then
+      M.launch()
+    elseif item.file then
+      callback(item.file)
     end
   end)
 end

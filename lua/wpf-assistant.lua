@@ -105,7 +105,7 @@ function M.setup_keymaps()
     bind("J", M.locate_control, "反向定位控件")
     bind("m", M.select_configuration, "切换构建模式")
     bind("u", M.new_xaml_interactive, "新建 XAML 文件")
-    bind("i", M.insert_widget, "插入控件（向导）")
+    bind("i", M.insert_widget, "插入控件（双栏面板）")
     bind("I", M.show_widgets, "控件管理器")
     bind("v", M.edit_widget_properties, "控件属性编辑")
     bind("c", M.new_class_interactive, "新建 C# 类")
@@ -422,9 +422,7 @@ function M.edit_xaml()
   if current:lower():match("%.xaml$") or current:lower():match("%.axaml$") then
     require("wpf-assistant.designer").open(current)
   else
-    require("wpf-assistant.designer").select(function(file)
-      vim.cmd("edit " .. vim.fn.fnameescape(file))
-    end)
+    require("wpf-assistant.designer").select()
   end
 end
 

@@ -359,6 +359,108 @@ check('statusline stays empty and does not scan non-project directories', functi
   vim.cmd.cd(old_cwd)
 end)
 
+check('property_dropdown: enum lookup and non-enum fallback', function()
+  local dropdown = require('wpf-assistant.property_dropdown')
+  eq(dropdown.get_enum('HorizontalAlignment')[1], 'Left')
+  eq(dropdown.get_enum('VerticalAlignment')[4], 'Stretch')
+  eq(dropdown.get_enum('Visibility')[3], 'Collapsed')
+  eq(dropdown.get_enum('IsEnabled')[1], 'True')
+  eq(dropdown.get_enum('Margin'), nil)
+  eq(dropdown.get_enum('Text'), nil)
+end)
+
+check('widget_panel: categories, filtering, grid occupancy and enum snippet attrs', function()
+  local widgets = require('wpf-assistant.widgets')
+  local panel = require('wpf-assistant.widget_panel')
+  eq(#widgets.CATEGORIES, 7)
+  local groups = widgets.category_groups(nil)
+  eq(#groups, 7)
+  truthy(#panel.filter_groups(groups, 'Button') >= 1)
+  local by_zh = panel.filter_groups(groups, '表格')
+  eq(#by_zh, 1)
+  eq(by_zh[1].items[1].kind, 'DataGrid')
+  local by_cat = panel.filter_groups(groups, '日期与时间')
+  eq(#by_cat, 1)
+  eq(#by_cat[1].items, 2)
+
+  local xaml = table.concat({
+    '<Window>',
+    '  <Grid>',
+    '    <Button x:Name="btn1" Grid.Row="0" Grid.Column="1" />',
+    '  </Grid>',
+    '</Window>',
+  }, '\n')
+  local tree = widgets.collect_tree(xaml)
+  local occ = panel.grid_occupancy(tree, tree[2])
+  eq(occ.rows, 1)
+  eq(occ.cols, 2)
+  eq(occ.cells['0:1'].name, 'btn1')
+
+  local parents = { tree[1], tree[2] }
+  local inner = panel.innermost_parent(parents, 3)
+  eq(inner.kind, 'Grid')
+
+  local preview = table.concat(panel.render_layout_preview(tree, tree[2], { kind = 'Label', name = '', grid_row = 0, grid_col = 0 }), '\n')
+  truthy(preview:find('btn1', 1, true) ~= nil, 'grid preview should show existing child btn1')
+  truthy(preview:find('+ Label', 1, true) ~= nil, 'grid preview should show draft + Label')
+  local win_preview = table.concat(panel.render_layout_preview(tree, tree[1], { kind = 'Label', name = '' }), '\n')
+  truthy(win_preview:find('Grid', 1, true) ~= nil, 'container preview should show child Grid')
+
+  local lines = widgets.test_build_lines('Button', {
+    name = 'saveBtn',
+    text = '保存',
+    text_attr = 'Content',
+    horizontal_alignment = 'Right',
+    visibility = 'Collapsed',
+    grid_row = 1,
+    grid_col = 2,
+  })
+  local joined = table.concat(lines, '\n')
+  truthy(joined:find('HorizontalAlignment="Right"', 1, true) ~= nil)
+  truthy(joined:find('Visibility="Collapsed"', 1, true) ~= nil)
+  truthy(joined:find('Grid.Row="1"', 1, true) ~= nil)
+  truthy(joined:find('Grid.Column="2"', 1, true) ~= nil)
+end)
+
+check('designer.select: includes blank designer option and skips nvim edit', function()
+  local dir = temp_dir('designer-select')
+  local xaml = dir .. '/MainWindow.xaml'
+  write_file(xaml, { '<Window />' })
+  local core = require('wpf-assistant.core')
+  local designer = require('wpf-assistant.designer')
+  core.set_project_root(dir)
+  local prev_buf = vim.api.nvim_get_current_buf()
+  local orig_select = vim.ui.select
+  local orig_open = designer.open
+  local captured_items, opened_file
+  designer.open = function(file)
+    opened_file = file
+    return true
+  end
+  vim.ui.select = function(items, _, on_choice)
+    captured_items = items
+    on_choice(items[2])
+  end
+  designer.select()
+  vim.ui.select = orig_select
+  designer.open = orig_open
+  core.clear_project_root()
+
+  truthy(captured_items and captured_items[1].blank == true, 'first option should be blank designer')
+  truthy(opened_file and opened_file:lower():match('mainwindow%.xaml$') ~= nil, 'should pass selected xaml to designer.open')
+  eq(vim.api.nvim_get_current_buf(), prev_buf, 'designer.select should not open the file inside nvim')
+end)
+
+check('lextudio: should_skip_dll filters framework/resource DLLs only', function()
+  local lx = require('wpf-assistant.lextudio')
+  eq(lx._should_skip_dll('C:/app/zh-Hans/MyApp.resources.dll'), true)
+  eq(lx._should_skip_dll('C:/app/System.Text.Json.dll'), true)
+  eq(lx._should_skip_dll('C:/app/Microsoft.Extensions.Logging.dll'), true)
+  eq(lx._should_skip_dll('C:/app/PresentationFramework.dll'), true)
+  eq(lx._should_skip_dll('C:/app/MyApp.dll'), false)
+  eq(lx._should_skip_dll('C:/app/iNKORE.UI.WPF.Modern.dll'), false)
+end)
+
 io.stdout:write(string.format('\n%d passed, %d failed\n', passed, #failures))
 io.stdout:flush()
 if #failures > 0 then

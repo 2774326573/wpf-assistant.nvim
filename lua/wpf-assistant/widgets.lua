@@ -1,8 +1,8 @@
--- WPF Assistant - 控件插入向导与控件管理器（对齐 qt-assistant core/widgets.lua）
+-- WPF Assistant - 控件分类双栏面板、控件管理器与属性编辑（对齐 qt-assistant core/widgets.lua）
 -- 功能：
---   1. 五步插入向导：控件类型 → 属性 → 父容器/布局 → 事件绑定 → 预览确认（:WpfInsertWidget / <leader>Wi）；
+--   1. 分类双栏插入面板：左栏分类目录 + 搜索，右栏属性草稿（枚举下拉）+ Grid 预览（:WpfInsertWidget / <leader>Wi）；
 --   2. 控件管理器：层级树、定位、属性、重命名（同步代码引用）、移动、复制、删除、检查（:WpfWidgets / <leader>WI）；
---   3. 属性编辑：:WpfWidgetProperties / <leader>Wv。
+--   3. 属性编辑：枚举属性下拉选择，其余属性手动输入（:WpfWidgetProperties / <leader>Wv）。
 -- 所有编辑仅作用于缓冲区（可撤销，不强行写盘）。
 
 local M = {}
@@ -10,6 +10,7 @@ local api = vim.api
 
 local bindings = require("wpf-assistant.bindings")
 local core = require("wpf-assistant.core")
+local dropdown = require("wpf-assistant.property_dropdown")
 
 local function warn(msg)
   core.warn(msg)
@@ -54,38 +55,88 @@ local function mask_xml_comments(text)
   end))
 end
 
--- ==================== 控件目录 ====================
+-- ==================== 控件目录（与 Demo.XamlDesigner 分类一致） ====================
 
--- 常用控件：kind, 中文名, 文本属性（nil 表示没有 Content/Text 类属性）
-local CATALOG = {
-  { kind = "Button", label = "按钮", text_attr = "Content" },
-  { kind = "Label", label = "标签", text_attr = "Content" },
-  { kind = "TextBlock", label = "文本显示", text_attr = "Text" },
-  { kind = "TextBox", label = "文本输入框", text_attr = "Text" },
-  { kind = "CheckBox", label = "复选框", text_attr = "Content" },
-  { kind = "RadioButton", label = "单选框", text_attr = "Content" },
-  { kind = "ComboBox", label = "下拉框" },
-  { kind = "ListBox", label = "列表" },
-  { kind = "ListView", label = "数据列表" },
-  { kind = "DataGrid", label = "表格" },
-  { kind = "TreeView", label = "树形控件" },
-  { kind = "ProgressBar", label = "进度条" },
-  { kind = "Slider", label = "滑块" },
-  { kind = "DatePicker", label = "日期选择" },
-}
-
-local LAYOUTS = {
-  { kind = "StackPanel", label = "堆叠布局" },
-  { kind = "Grid", label = "网格布局" },
-  { kind = "DockPanel", label = "停靠布局" },
-  { kind = "WrapPanel", label = "自动换行布局" },
-  { kind = "UniformGrid", label = "均匀网格" },
-  { kind = "Canvas", label = "画布" },
-  { kind = "ScrollViewer", label = "滚动容器" },
-  { kind = "Border", label = "边框容器" },
-  { kind = "GroupBox", label = "分组框", text_attr = "Header" },
-  { kind = "TabControl", label = "选项卡" },
-  { kind = "Expander", label = "折叠面板", text_attr = "Header" },
+M.CATEGORIES = {
+  {
+    name = "常用控件",
+    items = {
+      { kind = "Button", label = "按钮", text_attr = "Content" },
+      { kind = "CheckBox", label = "复选框", text_attr = "Content" },
+      { kind = "RadioButton", label = "单选框", text_attr = "Content" },
+      { kind = "ComboBox", label = "下拉框" },
+      { kind = "ToggleButton", label = "开关按钮", text_attr = "Content" },
+      { kind = "RepeatButton", label = "连发按钮", text_attr = "Content" },
+      { kind = "Slider", label = "滑块" },
+      { kind = "ProgressBar", label = "进度条" },
+      { kind = "Image", label = "图片" },
+    },
+  },
+  {
+    name = "布局容器",
+    items = {
+      { kind = "Grid", label = "网格布局" },
+      { kind = "StackPanel", label = "堆叠布局" },
+      { kind = "WrapPanel", label = "自动换行布局" },
+      { kind = "DockPanel", label = "停靠布局" },
+      { kind = "Canvas", label = "画布" },
+      { kind = "Border", label = "边框容器" },
+      { kind = "UniformGrid", label = "均匀网格" },
+      { kind = "Viewbox", label = "缩放容器" },
+      { kind = "ScrollViewer", label = "滚动容器" },
+      { kind = "GridSplitter", label = "分割条" },
+      { kind = "GroupBox", label = "分组框", text_attr = "Header" },
+      { kind = "Expander", label = "折叠面板", text_attr = "Header" },
+      { kind = "TabControl", label = "选项卡" },
+      { kind = "Separator", label = "分隔线" },
+    },
+  },
+  {
+    name = "文本与输入",
+    items = {
+      { kind = "TextBlock", label = "文本显示", text_attr = "Text" },
+      { kind = "TextBox", label = "文本输入框", text_attr = "Text" },
+      { kind = "PasswordBox", label = "密码框" },
+      { kind = "RichTextBox", label = "富文本框" },
+      { kind = "Label", label = "标签", text_attr = "Content" },
+      { kind = "AccessText", label = "快捷键文本", text_attr = "Text" },
+    },
+  },
+  {
+    name = "列表与数据",
+    items = {
+      { kind = "ListBox", label = "列表" },
+      { kind = "ListView", label = "数据列表" },
+      { kind = "DataGrid", label = "表格" },
+      { kind = "TreeView", label = "树形控件" },
+    },
+  },
+  {
+    name = "导航与菜单",
+    items = {
+      { kind = "Menu", label = "菜单栏" },
+      { kind = "MenuItem", label = "菜单项", text_attr = "Header" },
+      { kind = "ContextMenu", label = "右键菜单" },
+      { kind = "ToolBar", label = "工具栏" },
+      { kind = "StatusBar", label = "状态栏" },
+      { kind = "TabItem", label = "选项卡页", text_attr = "Header" },
+      { kind = "Frame", label = "页面框架" },
+    },
+  },
+  {
+    name = "日期与时间",
+    items = {
+      { kind = "DatePicker", label = "日期选择" },
+      { kind = "Calendar", label = "日历" },
+    },
+  },
+  {
+    name = "媒体与图形",
+    items = {
+      { kind = "MediaElement", label = "媒体播放" },
+      { kind = "Viewport3D", label = "3D 视图" },
+    },
+  },
 }
 
 local CONTAINER_KINDS = {
@@ -198,6 +249,7 @@ function M.collect_tree(xaml_text)
           kind = kind,
           name = name,
           label = label,
+          attrs = attrs,
           depth = #stack,
           path = table.concat(path_parts, " └ "),
           start_line = line_of(lt),
@@ -245,7 +297,7 @@ end
 --- @return string[]
 local function build_widget_lines(kind, props)
   local attrs = {}
-  if props.name then
+  if props.name and props.name ~= "" then
     attrs[#attrs + 1] = { "x:Name", props.name }
   end
   if props.text and props.text ~= "" and props.text_attr then
@@ -260,10 +312,18 @@ local function build_widget_lines(kind, props)
   if props.margin and props.margin ~= "" then
     attrs[#attrs + 1] = { "Margin", props.margin }
   end
+  if props.horizontal_alignment and props.horizontal_alignment ~= "" then
+    attrs[#attrs + 1] = { "HorizontalAlignment", props.horizontal_alignment }
+  end
+  if props.vertical_alignment and props.vertical_alignment ~= "" then
+    attrs[#attrs + 1] = { "VerticalAlignment", props.vertical_alignment }
+  end
   if props.enabled == false then
     attrs[#attrs + 1] = { "IsEnabled", "False" }
   end
-  if props.visible == false then
+  if props.visibility and props.visibility ~= "" then
+    attrs[#attrs + 1] = { "Visibility", props.visibility }
+  elseif props.visible == false then
     attrs[#attrs + 1] = { "Visibility", "Collapsed" }
   end
   if props.tooltip and props.tooltip ~= "" then
@@ -358,333 +418,35 @@ local function insert_into_parent(lines, parent, child_lines)
     child_start = parent.start_line + #slice, child_end = parent.start_line + #slice - 1 + #indented }
 end
 
--- ==================== 五步向导 ====================
+-- ==================== 插入入口（分类双栏面板） ====================
 
 local function identifier_ok(name)
   return type(name) == "string" and name:match("^[%a_][%w_]*$") ~= nil
 end
 
--- 前向声明：向导各步骤相互引用（返回上一步）
-local choose_props, choose_parent, choose_binding, confirm_and_apply
-
---- 步骤 1：选择控件类型
-local function choose_kind(ctx, state, back)
-  local options = {}
-  for _, entry in ipairs(CATALOG) do
-    options[#options + 1] = {
-      kind = entry.kind,
-      text_attr = entry.text_attr,
-      label = ("%s          %s"):format(entry.kind, entry.label),
-      group = "常用",
-    }
+--- 返回供双栏面板使用的完整分类列表（含当前项目自定义控件）
+--- @param ctx? table
+--- @return table[]
+function M.category_groups(ctx)
+  local groups = {}
+  for _, cat in ipairs(M.CATEGORIES) do
+    groups[#groups + 1] = { name = cat.name, items = cat.items }
   end
-  for _, entry in ipairs(LAYOUTS) do
-    options[#options + 1] = {
-      kind = entry.kind,
-      text_attr = entry.text_attr,
-      label = ("布局容器 · %s  %s"):format(entry.kind, entry.label),
-      group = "布局",
-    }
-  end
-  for _, entry in ipairs(custom_controls(ctx)) do
-    options[#options + 1] = { kind = entry.kind, label = entry.label, group = "自定义" }
-  end
-  options[#options + 1] = { manual = true, label = "搜索更多控件…" }
-  if back then
-    options[#options + 1] = { back = true, label = "← 返回上一步" }
-  end
-
-  vim.ui.select(options, {
-    prompt = "1/5 添加控件 · 选择控件类型",
-    format_item = function(o)
-      return o.label
-    end,
-  }, function(sel)
-    if not sel then
-      return
+  local custom = ctx and custom_controls(ctx) or {}
+  if #custom > 0 then
+    local items = {}
+    for _, entry in ipairs(custom) do
+      items[#items + 1] = { kind = entry.kind, label = entry.label or "自定义控件" }
     end
-    if sel.back then
-      return back and back()
-    end
-    if sel.manual then
-      vim.ui.input({ prompt = "1/5 输入控件类型（如 ToggleButton、local:MyButton）：" }, function(kind)
-        kind = vim.trim(kind or "")
-        if kind == "" then
-          return
-        end
-        state.kind = kind
-        state.text_attr = nil
-        choose_props(ctx, state, function()
-          choose_kind(ctx, state, back)
-        end)
-      end)
-      return
-    end
-    state.kind = sel.kind
-    state.text_attr = sel.text_attr
-    choose_props(ctx, state, function()
-      choose_kind(ctx, state, back)
-    end)
-  end)
+    groups[#groups + 1] = { name = "自定义控件", items = items }
+  end
+  return groups
 end
 
---- 步骤 2：控件属性
-function choose_props(ctx, state, back)
-  local function after_inputs()
-    choose_parent(ctx, state, function()
-      choose_props(ctx, state, back)
-    end)
-  end
-
-  local inputs = {
-    { key = "name", prompt = "2/5 控件名称（x:Name，如 saveButton）：" },
-    { key = "text", prompt = state.text_attr and ("2/5 %s（直接回车跳过）："):format(state.text_attr) or nil },
-    { key = "width", prompt = "2/5 宽度（直接回车跳过）：" },
-    { key = "height", prompt = "2/5 高度（直接回车跳过）：" },
-    { key = "margin", prompt = "2/5 边距 Margin（直接回车跳过）：" },
-    { key = "tooltip", prompt = "2/5 工具提示 ToolTip（直接回车跳过）：" },
-  }
-
-  vim.ui.select({ "逐项输入属性", "返回上一步" }, { prompt = "2/5 控件属性" }, function(choice)
-    if choice ~= "逐项输入属性" then
-      return back and back()
-    end
-    local index = 0
-    local function next_input()
-      index = index + 1
-      local spec = inputs[index]
-      if not spec then
-        vim.ui.select({ "是（默认，不写属性）", "否（IsEnabled=False）" }, { prompt = "2/5 是否启用" }, function(enabled)
-          state.enabled = enabled ~= "是（默认，不写属性）" and false or nil
-          vim.ui.select({ "是（默认，不写属性）", "否（Visibility=Collapsed）" }, { prompt = "2/5 是否可见" }, function(visible)
-            state.visible = visible ~= "是（默认，不写属性）" and false or nil
-            if not identifier_ok(state.name) then
-              return warn("控件名称必须是有效标识符（如 saveButton）")
-            end
-            return after_inputs()
-          end)
-        end)
-        return
-      end
-      if not spec.prompt then
-        return next_input()
-      end
-      vim.ui.input({ prompt = spec.prompt, default = state[spec.key] or "" }, function(value)
-        state[spec.key] = vim.trim(value or "")
-        next_input()
-      end)
-    end
-    next_input()
-  end)
-end
-
---- 步骤 3：选择父容器（含 Grid 行列）
-function choose_parent(ctx, state, back)
-  local xaml_text = read_text(ctx.xaml)
-  local tree = M.collect_tree(xaml_text)
-  local parents = {}
-  for _, item in ipairs(tree) do
-    if item.container then
-      parents[#parents + 1] = item
-    end
-  end
-  if #parents == 0 then
-    return warn("XAML 中没有可用容器，请先用布局容器包裹内容")
-  end
-  -- 光标所在容器排最前
-  if ctx.xaml and vim.fs.normalize(api.nvim_buf_get_name(0)):lower() == ctx.xaml:lower() then
-    local row = api.nvim_win_get_cursor(0)[1]
-    for idx, item in ipairs(parents) do
-      if row >= item.start_line and row <= item.end_line then
-        if idx > 1 then
-          table.remove(parents, idx)
-          table.insert(parents, 1, item)
-        end
-        break
-      end
-    end
-  end
-
-  local function proceed(parent)
-    state.parent = parent
-    if parent.kind == "Grid" then
-      vim.ui.input({ prompt = "3/5 Grid.Row（默认 0）：", default = state.grid_row or "" }, function(row)
-        state.grid_row = tonumber(vim.trim(row or "")) or 0
-        vim.ui.input({ prompt = "3/5 Grid.Column（默认 0）：", default = state.grid_col or "" }, function(col)
-          state.grid_col = tonumber(vim.trim(col or "")) or 0
-          choose_binding(ctx, state, back)
-        end)
-      end)
-      return
-    end
-    state.grid_row, state.grid_col = nil, nil
-    choose_binding(ctx, state, back)
-  end
-
-  local options = {}
-  for _, item in ipairs(parents) do
-    options[#options + 1] = {
-      item = item,
-      label = ("%s%s  (%s:%d)"):format(("  "):rep(item.depth), item.path, item.kind, item.start_line),
-    }
-  end
-  vim.ui.select(options, {
-    prompt = "3/5 选择父容器（光标处容器排最前）",
-    format_item = function(o)
-      return o.label
-    end,
-  }, function(sel)
-    if sel then
-      proceed(sel.item)
-    end
-  end)
-end
-
---- 步骤 4：事件 / Command 绑定
-function choose_binding(ctx, state, back)
-  local first_event = "Click"
-  local options = {
-    { key = "auto", label = ("自动创建 %s 事件（进入向导确认）"):format(first_event) },
-    { key = "other", label = "选择其他事件…" },
-    { key = "existing", label = "绑定已有处理函数…" },
-    { key = "mvvm", label = "绑定 MVVM Command…" },
-    { key = "skip", label = "暂不绑定（之后可用 <leader>Ws）" },
-  }
-  if back then
-    options[#options + 1] = { key = "back", label = "← 返回上一步" }
-  end
-  vim.ui.select(options, {
-    prompt = ("4/5 是否绑定事件？· %s"):format(state.kind),
-    format_item = function(o)
-      return o.label
-    end,
-  }, function(sel)
-    if not sel then
-      return
-    end
-    if sel.key == "back" then
-      return back and back()
-    end
-    if sel.key == "skip" then
-      state.binding = nil
-    else
-      state.binding = sel.key
-    end
-    confirm_and_apply(ctx, state, function()
-      choose_binding(ctx, state, back)
-    end)
-  end)
-end
-
---- 步骤 5：预览并确认写入
-function confirm_and_apply(ctx, state, back)
-  local props = {
-    name = state.name,
-    text = state.text,
-    text_attr = state.text_attr,
-    width = state.width,
-    height = state.height,
-    margin = state.margin,
-    tooltip = state.tooltip,
-    enabled = state.enabled,
-    visible = state.visible,
-    grid_row = state.grid_row,
-    grid_col = state.grid_col,
-  }
-  local widget_lines = build_widget_lines(state.kind, props)
-  local parent = state.parent
-  local xaml_buf = editable_buf(ctx.xaml)
-  if not xaml_buf then
-    return
-  end
-  local cur_lines = api.nvim_buf_get_lines(xaml_buf, 0, -1, false)
-  if ctx.xaml_snapshot and table.concat(cur_lines, "\n") ~= ctx.xaml_snapshot then
-    return warn("XAML 已改动，请重新运行 :WpfInsertWidget")
-  end
-  local plan = insert_into_parent(cur_lines, parent, widget_lines)
-
-  local summary = {
-    "控件      " .. state.kind .. (state.name and ("  x:Name=" .. state.name) or ""),
-    "父容器    " .. parent.path .. ("  (%s:%d)"):format(parent.kind, parent.start_line),
-    state.binding and "绑定      " .. state.binding or "绑定      暂不",
-    "修改文件",
-    "  " .. vim.fs.basename(ctx.xaml),
-  }
-  local actions = {
-    { key = "confirm", label = "确认插入" },
-    { key = "preview", label = "查看代码预览" },
-    { key = "back", label = "返回上一步" },
-    { key = "cancel", label = "取消" },
-  }
-  vim.ui.select(actions, {
-    prompt = "5/5 预览并确认\n" .. table.concat(summary, "\n"),
-    format_item = function(a)
-      return a.label
-    end,
-  }, function(choice)
-    if not choice then
-      return
-    end
-    if choice.key == "back" then
-      return back and back()
-    elseif choice.key == "cancel" then
-      return
-    elseif choice.key == "preview" then
-      local diff = { "--- a/" .. vim.fs.basename(ctx.xaml), "+++ b/" .. vim.fs.basename(ctx.xaml) }
-      local child_indent = (cur_lines[parent.start_line] or ""):match("^%s*") .. "    "
-      for _, line in ipairs(widget_lines) do
-        diff[#diff + 1] = "+" .. child_indent .. line
-      end
-      local buf = api.nvim_create_buf(false, true)
-      vim.bo[buf].bufhidden = "wipe"
-      pcall(vim.bo, buf, "filetype", "diff")
-      api.nvim_buf_set_lines(buf, 0, -1, false, diff)
-      vim.cmd("split")
-      api.nvim_set_current_buf(buf)
-      vim.cmd("resize " .. math.max(8, math.min(20, #diff)))
-      vim.keymap.set("n", "q", function()
-        vim.cmd("close")
-        confirm_and_apply(ctx, state, back)
-      end, { buffer = buf, nowait = true, desc = "返回确认界面" })
-      return
-    end
-
-    -- 确认插入
-    vim.bo[xaml_buf].buflisted = true
-    api.nvim_buf_set_lines(xaml_buf, plan.replace_start - 1, plan.replace_end, false, plan.lines)
-    info(("已插入 %s 到 %s（%d 行）"):format(state.kind, vim.fs.basename(ctx.xaml), #widget_lines))
-    if api.nvim_get_current_buf() ~= xaml_buf then
-      vim.cmd("edit " .. vim.fn.fnameescape(ctx.xaml))
-    end
-    api.nvim_win_set_cursor(0, { plan.child_start, 0 })
-    vim.cmd("normal! zz")
-
-    if state.binding and state.binding ~= "skip" then
-      local fresh_ctx = bindings.resolve_context(ctx.xaml)
-      local item = {
-        tag = state.kind,
-        kind = state.kind,
-        name = state.name,
-        label = state.text,
-        start_line = plan.child_start,
-        end_line = plan.child_end,
-        self_closing = true,
-        supports_command = vim.tbl_contains({ "Button", "RepeatButton", "ToggleButton", "CheckBox", "RadioButton", "MenuItem", "Hyperlink" }, state.kind),
-      }
-      bindings.wizard_bind(fresh_ctx, item)
-    end
-  end)
-end
-
---- 向导入口：:WpfInsertWidget / <leader>Wi
-function M.insert()
-  local current = vim.fs.normalize(api.nvim_buf_get_name(0))
-  local ctx = bindings.resolve_context(current)
-  if not ctx.xaml then
-    return warn("未找到关联的 .xaml 文件，请先打开目标 XAML")
-  end
-  local state = { name = "", text = "", width = "", height = "", margin = "", tooltip = "" }
-  choose_kind(ctx, state, nil)
+--- 插入控件入口：:WpfInsertWidget / <leader>Wi（分类双栏面板）
+--- @param file? string
+function M.insert(file)
+  return require("wpf-assistant.widget_panel").open(file)
 end
 
 -- ==================== 控件管理器 ====================
@@ -1072,12 +834,21 @@ function M.properties(file, item)
     return warn("光标处没有控件，请把光标放到控件标签上")
   end
 
-  -- 解析现有属性
-  local existing, order = {}, {}
+  -- 解析现有属性及当前值
+  local existing, values, order = {}, {}, {}
   for l = target.start_line, target.end_line do
-    for attr in (lines[l] or ""):gmatch("([%w_:]+)%s*=") do
+    local line = lines[l] or ""
+    for attr, val in line:gmatch('([%w_.:]+)%s*=%s*"([^"]*)"') do
       if attr ~= target.tag and not existing[attr] then
         existing[attr] = true
+        values[attr] = val
+        order[#order + 1] = attr
+      end
+    end
+    for attr, val in line:gmatch("([%w_.:]+)%s*=%s*'([^']*)'") do
+      if attr ~= target.tag and not existing[attr] then
+        existing[attr] = true
+        values[attr] = val
         order[#order + 1] = attr
       end
     end
@@ -1096,11 +867,13 @@ function M.properties(file, item)
 
   local options = {}
   for _, attr in ipairs(order) do
-    options[#options + 1] = { attr = attr, label = attr .. "（修改）" }
+    local tag = dropdown.get_enum(attr) and "（下拉修改）" or "（修改）"
+    options[#options + 1] = { attr = attr, label = ("%s = %s  %s"):format(attr, values[attr], tag) }
   end
   for _, attr in ipairs(COMMON_PROPS) do
     if not existing[attr] then
-      options[#options + 1] = { attr = attr, label = attr .. "（添加）" }
+      local tag = dropdown.get_enum(attr) and "（下拉添加）" or "（添加）"
+      options[#options + 1] = { attr = attr, label = attr .. "  " .. tag }
     end
   end
   vim.ui.select(options, {
@@ -1112,17 +885,20 @@ function M.properties(file, item)
     if not sel then
       return
     end
-    vim.ui.input({ prompt = sel.attr .. " 的值：", default = "" }, function(value)
-      value = vim.trim(value or "")
-      if value == "" then
-        return
-      end
+    dropdown.pick(sel.attr, values[sel.attr], function(value)
       apply(sel.attr, value)
     end)
   end)
 end
 
--- 供测试使用
+-- 导出给双栏面板与测试复用
+M.read_text = read_text
+M.editable_buf = editable_buf
+M.identifier_ok = identifier_ok
+M.build_widget_lines = build_widget_lines
+M.insert_into_parent = insert_into_parent
+M.write_region = write_region
+M.custom_controls = custom_controls
 M.test_build_lines = build_widget_lines
 M.test_insert_into_parent = insert_into_parent
 

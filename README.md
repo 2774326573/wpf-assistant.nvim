@@ -22,8 +22,8 @@ No host configuration is required. Windows provisioning uses winget, dotnet glob
   templates. Namespaces are derived from the project's `RootNamespace` and folder layout;
   a matching `xaml.cs` code-behind is generated (MVVM views also get a `ViewModel` wired as
   `DataContext`).
-- **Designer integration** — reuses an existing `:XamlDesigner` command when your config
-  provides one, otherwise launches the configured/detected designer as a detached process.
+- **Designer integration** — reuses `:XamlDesigner` or launches the standalone `Demo.XamlDesigner.exe` via the LeXtudio backend. The customized toolbox provides **9 collapsible categories, live search, expand/collapse all, crisp WPF vector icons with smart custom-control matching, and single-line ellipsis**. Selecting a `.xaml` file opens it directly in the designer without forcing a Neovim buffer open, with a top option to launch a blank designer. The LeXtudio backend scans managed DLLs asynchronously in batches, skips framework/resource assemblies, and skips redundant `dotnet build` when `TargetPath` already exists.
+- **Widget panel & properties** — `:WpfInsertWidget` opens a **categorized dual-pane panel** (left: 7 categories + `/` filter + folding; right: draft attributes with inline enum dropdowns, `Grid` occupancy preview, and live XAML preview — replacing the legacy 5-step wizard). `:WpfWidgetProperties` uses dropdown pickers for enum attributes and manual input for others. `:WpfWidgets` provides the tree manager (locate, rename, move, copy, delete, check).
 - **Build management** — restore / build (Debug & Release) / build+run / run / watch /
   publish / test / pack / clean / format, all async in a bottom terminal split with the exit
   code reported back.
@@ -267,6 +267,32 @@ cheat sheet lives on `<leader>wH` / `:WpfCommands`.
   terminal buffers remember the root they were started from.
 - Solution parsing supports classic `.sln` lines and `.slnx` XML.
 - Traversal skips `.git`, `.vs`, `bin`, `obj`, `node_modules`, etc.
+
+## Screenshots
+
+### Standalone XAML Designer (Categories, Search & Vector Icons)
+![Xaml Designer Toolbox](docs/images/xaml-designer-toolbox.png)
+
+### Neovim Dual-Pane Widget Panel (`:WpfInsertWidget`)
+![WPF Insert Panel](docs/images/nvim-wpf-insert-panel.png)
+
+### Neovim Widget Manager (`:WpfWidgets`)
+![WPF Widgets Manager](docs/images/nvim-wpf-widgets.png)
+
+## Testing
+
+Run from the plugin directory:
+
+```powershell
+nvim --headless -n -i NONE -u tests/minimal_init.lua -c "lua dofile('tests/run.lua')"
+nvim --headless -u NONE -i NONE -n -l scripts/qt_parity_test.lua
+nvim --headless -u NONE -i NONE -n -l scripts/environment_test.lua
+```
+
+Latest verification (2026-12-21):
+- `tests/run.lua`: **14 passed, 0 failed** (covers `property_dropdown`, `widget_panel`, `designer.select`, `lextudio._should_skip_dll`)
+- `scripts/qt_parity_test.lua`: **WPF Qt-parity tests passed**
+- `scripts/environment_test.lua`: **WPF environment checks passed**
 
 ## License
 
