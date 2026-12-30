@@ -172,7 +172,8 @@ function M.detect_dotnet_tools()
   }
 end
 
---- 写文件（LF、UTF-8、自动建目录）
+--- 写文件（LF、UTF-8、自动建目录；检查写入与关闭结果；
+--- 本函数新建的文件若写入/关闭失败则删除残留的半成品，不动既有文件）
 --- @return boolean, string|nil
 function M.write_file(path, text)
   local dir = vim.fs.dirname(path)
@@ -182,12 +183,48 @@ function M.write_file(path, text)
       return false, ("无法创建目录：%s"):format(dir)
     end
   end
+  local existed = M.is_file(path)
   local handle, err = io.open(path, "wb")
   if not handle then
     return false, tostring(err)
   end
-  handle:write((text:gsub("\r\n", "\n")))
-  handle:close()
+  local write_ok, write_err = handle:write((text:gsub("\r\n", "\n")))
+  local close_ok, close_err = handle:close()
+  if not write_ok or not close_ok then
+    if not existed then
+      -- 仅清理本次新建的文件，避免残留半成品
+      pcall(uv.fs_unlink, path)
+    end
+    return false, tostring(write_ok and close_err or write_err)
+  end
+  return true, nil
+end
+
+--- 原地替换已有文件：用 uv.fs_mkstemp 生成唯一同级暂存文件（返回 fd 与路径），写完再原子改名；
+--- 任一步失败都不动原文件，并清理新建的暂存/半成品文件
+--- @return boolean, string|nil
+function M.replace_file_staged(path, text)
+  local dir = vim.fs.dirname(path)
+  local prefix = vim.fs.joinpath(dir, vim.fs.basename(path) .. ".XXXXXX")
+  local fd, staged = uv.fs_mkstemp(prefix)
+  if not fd then
+    return false, tostring(staged)
+  end
+  local closed, close_err = uv.fs_close(fd)
+  if not closed then
+    pcall(uv.fs_unlink, staged)
+    return false, tostring(close_err)
+  end
+  local ok, err = M.write_file(staged, text)
+  if not ok then
+    pcall(uv.fs_unlink, staged)
+    return false, err
+  end
+  local renamed, rerr = uv.fs_rename(staged, path)
+  if not renamed then
+    pcall(uv.fs_unlink, staged)
+    return false, tostring(rerr)
+  end
   return true, nil
 end
 

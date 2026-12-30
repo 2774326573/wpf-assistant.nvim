@@ -461,6 +461,328 @@ check('lextudio: should_skip_dll filters framework/resource DLLs only', function
   eq(lx._should_skip_dll('C:/app/iNKORE.UI.WPF.Modern.dll'), false)
 end)
 
+-- ==================== 本轮修复的回归测试 ====================
+
+local function read_file(path)
+  return table.concat(vim.fn.readfile(path), '\n')
+end
+
+local function load_buf(path, lines)
+  local buf = vim.fn.bufadd(path)
+  vim.fn.bufload(buf)
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  return buf
+end
+
+local function all_name_attrs(text)
+  local names = {}
+  for name in text:gmatch('[x%:]?Name%s*=%s*"([^"]*)"') do
+    names[#names + 1] = name
+  end
+  for name in text:gmatch("[x%:]?Name%s*=%s*'([^']*)'") do
+    names[#names + 1] = name
+  end
+  return names
+end
+
+check('templates: mvvm namespace flows from callers', function()
+  local templates = require('wpf-assistant.templates')
+  local cs = templates.code_behind('view', 'MainView', 'App.Views', {
+    view_model = 'MainViewModel',
+    view_model_namespace = 'App.ViewModels',
+  })
+  truthy(cs:find('using App%.ViewModels;') ~= nil, 'code-behind 应使用真实 ViewModel 命名空间')
+  truthy(cs:find('DataContext = new MainViewModel%(%);') ~= nil)
+  local fallback = templates.code_behind('view', 'MainView', 'App.Views', { view_model = 'MainViewModel' })
+  truthy(fallback:find('using App%.Views%.ViewModels;') ~= nil, '缺省时保持旧回退行为')
+  local vm = templates.view_model('MainViewModel', 'App.ViewModels')
+  truthy(vm:find('namespace App%.ViewModels;') ~= nil)
+  truthy(vm:find('ViewModels%.ViewModels') == nil, '不应出现重复 ViewModels 段')
+end)
+
+check('scaffold: happy path rewrites App startup and removes MainWindow', function()
+  local pm = require('wpf-assistant.project_manager')
+  local dir = temp_dir('scaffold-ok')
+  vim.fn.writefile({ '<Application StartupUri="MainWindow.xaml">', '</Application>' }, dir .. '/App.xaml')
+  vim.fn.writefile({ '<Window>', '</Window>' }, dir .. '/MainWindow.xaml')
+  vim.fn.writefile({ '// code' }, dir .. '/MainWindow.xaml.cs')
+  local written, app_ok = pm._scaffold_mvvm(dir, 'MyApp')
+  truthy(type(written) == 'table' and #written == 3, '应写入 3 个 MVVM 文件')
+  eq(app_ok, true)
+  truthy(read_file(dir .. '/App.xaml'):find('StartupUri="Views/MainView%.xaml"') ~= nil)
+  truthy(vim.fn.filereadable(dir .. '/MainWindow.xaml') == 0, 'MainWindow 应已删除')
+  truthy(vim.fn.filereadable(dir .. '/MainWindow.xaml.cs') == 0)
+  truthy(read_file(dir .. '/Views/MainView.xaml.cs'):find('using MyApp%.ViewModels;') ~= nil)
+  truthy(read_file(dir .. '/ViewModels/MainViewModel.cs'):find('namespace MyApp%.ViewModels;') ~= nil)
+  truthy(read_file(dir .. '/Views/MainView.xaml'):find('x:Class="MyApp%.Views%.MainView"') ~= nil)
+end)
+
+check('scaffold: preflight skips when targets exist, keeps defaults', function()
+  local pm = require('wpf-assistant.project_manager')
+  local dir = temp_dir('scaffold-exists')
+  local app = '<Application StartupUri="MainWindow.xaml">'
+  vim.fn.writefile({ app, '</Application>' }, dir .. '/App.xaml')
+  vim.fn.writefile({ '<Window>', '</Window>' }, dir .. '/MainWindow.xaml')
+  vim.fn.mkdir(dir .. '/Views', 'p')
+  vim.fn.writefile({ '<Window>', '</Window>' }, dir .. '/Views/MainView.xaml')
+  local result, app_ok = pm._scaffold_mvvm(dir, 'MyApp')
+  eq(result, nil)
+  truthy(app_ok == nil, '失败时不应报告 App 已更新')
+  eq(read_file(dir .. '/App.xaml'), app .. '\n</Application>')
+  truthy(vim.fn.filereadable(dir .. '/MainWindow.xaml') == 1, '默认窗口应保留')
+  truthy(vim.fn.filereadable(dir .. '/Views/MainView.xaml.cs') == 0, '不应写入半套骨架')
+end)
+
+check('scaffold: missing App.xaml or StartupUri keeps default window', function()
+  local pm = require('wpf-assistant.project_manager')
+  local no_app = temp_dir('scaffold-noapp')
+  vim.fn.writefile({ '<Window>', '</Window>' }, no_app .. '/MainWindow.xaml')
+  local written, app_ok = pm._scaffold_mvvm(no_app, 'MyApp')
+  truthy(type(written) == 'table' and #written == 3)
+  eq(app_ok, false)
+  truthy(vim.fn.filereadable(no_app .. '/MainWindow.xaml') == 1, 'App.xaml 缺失时保留 MainWindow')
+
+  local no_uri = temp_dir('scaffold-nouri')
+  vim.fn.writefile({ '<Application>', '</Application>' }, no_uri .. '/App.xaml')
+  vim.fn.writefile({ '<Window>', '</Window>' }, no_uri .. '/MainWindow.xaml')
+  local written2, app_ok2 = pm._scaffold_mvvm(no_uri, 'MyApp')
+  truthy(type(written2) == 'table' and #written2 == 3)
+  eq(app_ok2, false)
+  truthy(vim.fn.filereadable(no_uri .. '/MainWindow.xaml') == 1, '无 StartupUri 时保留 MainWindow')
+  eq(read_file(no_uri .. '/App.xaml'), '<Application>\n</Application>', 'App.xaml 内容不应被改动')
+end)
+
+check('scaffold: write failure rolls back partial files and keeps defaults', function()
+  local pm = require('wpf-assistant.project_manager')
+  local dir = temp_dir('scaffold-rollback')
+  local app = '<Application StartupUri="MainWindow.xaml">'
+  vim.fn.writefile({ app, '</Application>' }, dir .. '/App.xaml')
+  vim.fn.writefile({ '<Window>', '</Window>' }, dir .. '/MainWindow.xaml')
+  vim.fn.writefile({ 'not a directory' }, dir .. '/ViewModels')
+  local result, app_ok = pm._scaffold_mvvm(dir, 'MyApp')
+  eq(result, nil)
+  truthy(app_ok == nil)
+  truthy(vim.fn.filereadable(dir .. '/Views/MainView.xaml') == 0, '已写入的视图应回滚删除')
+  truthy(vim.fn.filereadable(dir .. '/Views/MainView.xaml.cs') == 0)
+  eq(read_file(dir .. '/App.xaml'), app .. '\n</Application>', 'App.xaml 不应被改动')
+  truthy(vim.fn.filereadable(dir .. '/MainWindow.xaml') == 1, '默认窗口应保留')
+  truthy(vim.fn.filereadable(dir .. '/ViewModels') == 1)
+end)
+
+check('file_manager: mvvm namespace end-to-end (view in subdir)', function()
+  local core = require('wpf-assistant.core')
+  local fm = require('wpf-assistant.file_manager')
+  local dir = temp_dir('fm-ns')
+  vim.fn.writefile({
+    '<Project Sdk="Microsoft.NET.Sdk">',
+    '<PropertyGroup><RootNamespace>App</RootNamespace></PropertyGroup>',
+    '</Project>',
+  }, dir .. '/App.csproj')
+  core._active_root = dir
+  local views = dir .. '/Views'
+  local path = fm.new_xaml('view', 'AboutView', { dir = views, open = false })
+  truthy(path ~= nil, 'new_xaml 应成功')
+  local cs = read_file(views .. '/AboutView.xaml.cs')
+  truthy(cs:find('using App%.ViewModels;') ~= nil,
+    'code-behind 应 using 项目根 ViewModels 命名空间（而非 App.Views.ViewModels）')
+  truthy(cs:find('App%.Views%.ViewModels') == nil, '不应再出现错误命名空间')
+  truthy(cs:find('DataContext = new AboutViewModel%(%);') ~= nil)
+  truthy(read_file(dir .. '/ViewModels/AboutViewModel.cs'):find('namespace App%.ViewModels;') ~= nil)
+  truthy(read_file(views .. '/AboutView.xaml'):find('x:Class="App%.Views%.AboutView"') ~= nil)
+  core._active_root = nil
+end)
+
+check('widgets rename: XAML-only, updates internal refs, never touches C#', function()
+  local widgets = require('wpf-assistant.widgets')
+  local dir = temp_dir('rename-only')
+  local xaml_path = dir .. '/MainWindow.xaml'
+  local buf = load_buf(xaml_path, {
+    '<Window x:Class="App.MainWindow">',
+    '  <Grid>',
+    '    <StackPanel>',
+    '      <Button x:Name="Save" Content="{Binding ElementName=Save}" Tag="{x:Reference Save}" />',
+    '      <Label Tag="{x:Reference Name=Save}" Content="{Binding ElementName=SaveOther}" />',
+    '    </StackPanel>',
+    '    <Button x:Name="Other" />',
+    '    <Button Name="Plain" Content="{Binding ElementName=Plain}" />',
+    '    <Button />',
+    '  </Grid>',
+    '</Window>',
+  })
+  local cs_path = dir .. '/MainWindow.xaml.cs'
+  local cs_source = { '// generated', 'var save = "Save";', '' }
+  vim.fn.writefile(cs_source, cs_path)
+
+  local item = { name = 'Save', kind = 'Button', start_line = 4, end_line = 4, depth = 3 }
+  widgets._rename_widget({ xaml = xaml_path }, item, 'SaveBtn')
+  local text = table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), '\n')
+  truthy(text:find('x:Name="SaveBtn"') ~= nil, 'x:Name 应更新')
+  truthy(text:find('ElementName=SaveBtn') ~= nil, 'ElementName 引用应同步')
+  truthy(text:find('{x:Reference SaveBtn}') ~= nil, 'x:Reference 引用应同步')
+  truthy(text:find('{x:Reference Name=SaveBtn}') ~= nil, 'x:Reference Name= 形式应同步（其他行的改动不能丢）')
+  truthy(text:find('ElementName=SaveOther') ~= nil, '不同名的其他引用不应被误改')
+  truthy(text:find('x:Name="Save"') == nil, '旧名不应残留')
+  truthy(text:find('x:Name="Other"') ~= nil, '其他控件不受影响')
+  eq(read_file(cs_path), table.concat(cs_source, '\n'), 'C# 文件绝不应被改写')
+
+  -- 裸 Name= 应更新 Name 本身，而不是追加 x:Name
+  local plain = { name = 'Plain', kind = 'Button', start_line = 8, end_line = 8, depth = 2 }
+  widgets._rename_widget({ xaml = xaml_path }, plain, 'PlainBtn')
+  text = table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), '\n')
+  truthy(text:find('Name="PlainBtn"') ~= nil, '裸 Name= 应原地更新')
+  truthy(text:find('x:Name="PlainBtn"') == nil, '不应额外追加 x:Name')
+  truthy(text:find('ElementName=PlainBtn') ~= nil, '裸名控件的引用应同步')
+
+  -- 未命名控件：重名一律拒绝；可用名则直接写入
+  local unnamed = { kind = 'Button', start_line = 9, end_line = 9, depth = 2, self_closing = true }
+  local before = text
+  widgets._rename_widget({ xaml = xaml_path }, unnamed, 'Other')
+  eq(table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), '\n'), before, '未命名控件也不能占用已有名称')
+  widgets._rename_widget({ xaml = xaml_path }, unnamed, '1Bad')
+  eq(table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), '\n'), before, '非法标识符应中止')
+  widgets._rename_widget({ xaml = xaml_path }, unnamed, 'Fresh')
+  text = table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), '\n')
+  truthy(text:find('x:Name="Fresh"') ~= nil, '未命名控件应写入新名')
+  vim.api.nvim_buf_delete(buf, { force = true })
+end)
+
+check('widgets copy: unique names for whole subtree incl. descendants and refs', function()
+  local widgets = require('wpf-assistant.widgets')
+  local dir = temp_dir('copy-unique')
+  local xaml_path = dir .. '/MainWindow.xaml'
+  local buf = load_buf(xaml_path, {
+    '<Window>',
+    '  <StackPanel x:Name="Panel1">',
+    '    <Button x:Name="Save" />',
+    "    <Button x:Name='Sq' />",
+    '    <TextBlock Name="Title" Text="{Binding ElementName=Save}" Tag="{x:Reference Save}" />',
+    '    <Label Tag="{x:Reference Name=Save}" Content="{Binding ElementName=Solo}" />',
+    '  </StackPanel>',
+    '  <Button x:Name="Solo" />',
+    '  <Button x:Name="Save_copy" />',
+    '</Window>',
+  })
+  local item = { name = 'Panel1', kind = 'StackPanel', start_line = 2, end_line = 7, depth = 1 }
+  widgets._copy_widget({ xaml = xaml_path }, item)
+  local text = table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), '\n')
+
+  -- 根与子级都获得整文件唯一的新名
+  truthy(text:find('x:Name="Panel1_copy"') ~= nil)
+  truthy(text:find('x:Name="Save_copy1"') ~= nil, 'Save_copy 已被占用，应跳到 Save_copy1')
+  truthy(text:find("x:Name='Sq_copy'") ~= nil, '单引号名称也应分配新名')
+  truthy(text:find('Name="Title_copy"') ~= nil, '子级 Name= 也应分配新名')
+  -- 块内引用同步到新名；块外引用不动
+  truthy(text:find('ElementName=Save_copy1') ~= nil, 'ElementName 应指向新名')
+  truthy(text:find('{x:Reference Save_copy1}') ~= nil)
+  truthy(text:find('{x:Reference Name=Save_copy1}') ~= nil)
+  truthy(text:find('ElementName=Solo') ~= nil, '块外的 Solo 引用应保持')
+  -- 原块保持不变
+  truthy(text:find('x:Name="Panel1"') ~= nil)
+  truthy(text:find('x:Name="Save"') ~= nil)
+  truthy(text:find('x:Name="Save_copy"') ~= nil)
+  -- 文件内名称两两唯一
+  local names = all_name_attrs(text)
+  local seen = {}
+  for _, name in ipairs(names) do
+    truthy(seen[name] == nil, '名称应唯一，重复：' .. name)
+    seen[name] = true
+  end
+  eq(#names, 10, '应有 10 个带名控件（6 原有 + 4 副本）')
+  vim.api.nvim_buf_delete(buf, { force = true })
+end)
+
+check('widgets: attached AutomationProperties.Name is not a control name', function()
+  local widgets = require('wpf-assistant.widgets')
+  local xaml = table.concat({
+    '<Window>',
+    '  <Button AutomationProperties.Name="Robo" />',
+    '</Window>',
+  }, '\n')
+  local tree = widgets.collect_tree(xaml)
+  truthy(tree[2].name == nil, 'AutomationProperties.Name 不应被当作控件名')
+
+  -- 复制：附加属性原样保留，不参与唯一名分配
+  local dir = temp_dir('ap-name')
+  local path = dir .. '/MainWindow.xaml'
+  local buf = load_buf(path, vim.split(xaml, '\n', { plain = true }))
+  widgets._copy_widget({ xaml = path }, { kind = 'Button', start_line = 2, end_line = 2, depth = 1 })
+  local text = table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), '\n')
+  local _, count = text:gsub('AutomationProperties%.Name="Robo"', '')
+  eq(count, 2, '复制后附加属性应原样出现两次')
+  truthy(text:find('Robo_copy') == nil, '附加属性不应参与改名')
+  truthy(text:find('x:Name=') == nil, '不应追加 x:Name')
+  vim.api.nvim_buf_delete(buf, { force = true })
+
+  -- 重命名：裸 Name 检测不命中附加属性，未命名控件直接写入 x:Name
+  local buf2 = load_buf(path, vim.split(xaml, '\n', { plain = true }))
+  widgets._rename_widget({ xaml = path },
+    { kind = 'Button', start_line = 2, end_line = 2, depth = 1, self_closing = true }, 'Fresh')
+  local text2 = table.concat(vim.api.nvim_buf_get_lines(buf2, 0, -1, false), '\n')
+  truthy(text2:find('x:Name="Fresh"') ~= nil, '未命名控件应写入 x:Name')
+  truthy(text2:find('AutomationProperties%.Name="Robo"') ~= nil, '附加属性不应被改动')
+  vim.api.nvim_buf_delete(buf2, { force = true })
+end)
+
+check('widgets: positional x:Reference ignores Name= syntax even with spaces', function()
+  local widgets = require('wpf-assistant.widgets')
+  local dir = temp_dir('xref-spaces')
+  local path = dir .. '/MainWindow.xaml'
+  local buf = load_buf(path, {
+    '<Window>',
+    '  <Button x:Name="Name" Tag="{x:Reference Name}" />',
+    '  <Button x:Name="Other" Tag="{x:Reference Name = Save}" />',
+    '  <Button x:Name="Save" Tag="{x:Reference Name=Save}" />',
+    '</Window>',
+  })
+  local item = { name = 'Name', kind = 'Button', start_line = 2, end_line = 2, depth = 1 }
+  widgets._rename_widget({ xaml = path }, item, 'NameCtrl')
+  local text = table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), '\n')
+  truthy(text:find('x:Name="NameCtrl"') ~= nil, '控件 Name 应重命名')
+  truthy(text:find('{x:Reference NameCtrl}') ~= nil, '位置形式 {x:Reference Name} 应同步')
+  truthy(text:find('{x:Reference Name = Save}') ~= nil, 'Name= 语法（= 前有空白）不应被位置形式误改')
+  truthy(text:find('{x:Reference Name=Save}') ~= nil, 'Name= 语法不应被位置形式误改')
+  truthy(text:find('x:Name="Name"') == nil, '旧名不应残留')
+  vim.api.nvim_buf_delete(buf, { force = true })
+end)
+
+check('system: write checks write+close, staged replace is atomic', function()
+  local system = require('wpf-assistant.system')
+  local dir = temp_dir('system-io')
+  local ok = system.write_file(dir .. '/a.txt', 'hello\r\nworld\n')
+  eq(ok, true)
+  eq(read_file(dir .. '/a.txt'), 'hello\nworld', 'CRLF 应统一为 LF')
+
+  local blocker = dir .. '/x'
+  vim.fn.writefile({ 'file, not dir' }, blocker)
+  local ok2, err = system.write_file(blocker .. '/nested.txt', 'a')
+  eq(ok2, false, '目录被同名文件占用时应失败')
+  truthy(err ~= nil and err ~= '')
+
+  local target = dir .. '/b.txt'
+  system.write_file(target, 'old')
+  local ok3, err3 = system.replace_file_staged(target, 'new content')
+  eq(ok3, true)
+  eq(read_file(target), 'new content')
+  truthy(vim.fn.filereadable(dir .. '/b.txt.wpf-assistant.tmp') == 0, '暂存文件不应残留')
+  truthy(err3 == nil)
+
+  -- 暂存文件必须唯一：预存在的 .tmp 不能被截断，也不应残留 .XXXXXX 暂存文件
+  system.write_file(dir .. '/c.txt', 'old')
+  system.write_file(dir .. '/c.txt.wpf-assistant.tmp', 'precious')
+  local ok4 = system.replace_file_staged(dir .. '/c.txt', 'replaced')
+  eq(ok4, true)
+  eq(read_file(dir .. '/c.txt'), 'replaced')
+  eq(read_file(dir .. '/c.txt.wpf-assistant.tmp'), 'precious', '预存在的 .tmp 不应被截断')
+  eq(#vim.fn.glob(dir .. '/c.txt.*', false, true), 1, '改名后不应残留暂存文件')
+
+  -- mkstemp 失败（父目录不存在）应返回失败且不创建任何文件
+  local ok5, err5 = system.replace_file_staged(dir .. '/missing-dir/c.txt', 'x')
+  eq(ok5, false)
+  truthy(err5 ~= nil and err5 ~= '')
+  eq(system.is_file(dir .. '/missing-dir'), false)
+end)
+
+
 io.stdout:write(string.format('\n%d passed, %d failed\n', passed, #failures))
 io.stdout:flush()
 if #failures > 0 then

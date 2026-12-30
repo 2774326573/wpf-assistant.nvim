@@ -76,42 +76,121 @@ local function detect_solution(dir, name)
   return found[1]
 end
 
+--- 目录相对 project_dir 的所有段 → 命名空间段（与 file_manager.namespace_for 的分段规则一致）
+local function ns_segments(project_dir, dir, fallback)
+  local rel = vim.fs.relpath(project_dir, dir)
+  if not rel or rel == "." or rel == "" then
+    return fallback
+  end
+  local segments = {}
+  for segment in vim.gsplit(rel, "[/\\]") do
+    if segment ~= "" and segment ~= "." then
+      segments[#segments + 1] = file_manager.class_name(segment)
+    end
+  end
+  if #segments == 0 then
+    return fallback
+  end
+  return table.concat(segments, ".")
+end
+
 local function scaffold_mvvm(project_dir, name)
   local views_dir = vim.fs.joinpath(project_dir, config.get_value("directories.views", "Views"))
   local vm_dir = vim.fs.joinpath(project_dir, config.get_value("directories.viewmodels", "ViewModels"))
   pcall(vim.fn.mkdir, views_dir, "p")
   pcall(vim.fn.mkdir, vm_dir, "p")
 
+  local view_ns = name .. "." .. ns_segments(project_dir, views_dir, "Views")
+  local vm_ns = name .. "." .. ns_segments(project_dir, vm_dir, "ViewModels")
   local view_xaml = vim.fs.joinpath(views_dir, "MainView.xaml")
   local view_cs = view_xaml .. ".cs"
   local vm_cs = vim.fs.joinpath(vm_dir, "MainViewModel.cs")
 
-  system.write_file(view_xaml, templates.xaml("view", "MainView", name .. ".Views"))
-  system.write_file(
-    view_cs,
-    templates.code_behind("view", "MainView", name .. ".Views", { view_model = "MainViewModel" })
-  )
-  system.write_file(vm_cs, templates.view_model("MainViewModel", name))
+  -- 先写 MVVM 文件（不覆盖已有文件）；任一写入失败则保留模板默认（不删 MainWindow、不改 App.xaml）
+  local plan = {
+    { view_xaml, templates.xaml("view", "MainView", view_ns) },
+    { view_cs, templates.code_behind("view", "MainView", view_ns, {
+      view_model = "MainViewModel",
+      view_model_namespace = vm_ns,
+    }) },
+    { vm_cs, templates.view_model("MainViewModel", vm_ns) },
+  }
 
-  -- 模板自带的 MainWindow 换成 Views/MainView.xaml
-  for _, leftover in ipairs({ "MainWindow.xaml", "MainWindow.xaml.cs" }) do
-    local path = vim.fs.joinpath(project_dir, leftover)
-    if system.is_file(path) then
-      pcall(vim.fn.delete, path)
+  -- 预检：任一目标已存在则整体跳过（避免部分覆盖或半套骨架），保留默认模板
+  local existing = {}
+  for _, entry in ipairs(plan) do
+    if system.is_file(entry[1]) then
+      existing[#existing + 1] = system.relpath(project_dir, entry[1])
     end
   end
+  if #existing > 0 then
+    core.warn(("MVVM 骨架目标已存在，跳过脚手架：%s"):format(table.concat(existing, "、")))
+    return nil
+  end
+
+  local written = {}
+  for _, entry in ipairs(plan) do
+    local ok, err = system.write_file(entry[1], entry[2])
+    if not ok then
+      core.warn(("MVVM 骨架写入失败：%s（%s）"):format(system.relpath(project_dir, entry[1]), tostring(err)))
+      -- 回滚本次已写入的新文件，避免残留半成品
+      for _, path in ipairs(written) do
+        local removed, res = pcall(vim.fn.delete, path)
+        if not removed or res ~= 0 then
+          core.warn(("回滚失败，请手动删除：%s"):format(system.relpath(project_dir, path)))
+        end
+      end
+      return nil
+    end
+    written[#written + 1] = entry[1]
+  end
+
+  -- App 启动保护：App.xaml 缺失 / 无 StartupUri / 改写失败 → 保留默认 MainWindow，不删除
   local app_xaml = vim.fs.joinpath(project_dir, "App.xaml")
-  if system.is_file(app_xaml) then
+  local view_rel = (system.relpath(project_dir, view_xaml)):gsub("\\", "/")
+  local app_ok = false
+  if not system.is_file(app_xaml) then
+    core.warn("App.xaml 缺失，保留默认 MainWindow 启动")
+  else
     local lines = system.read_lines(app_xaml)
+    local replaced = false
     for index, line in ipairs(lines) do
       if line:find("StartupUri", 1, true) then
-        lines[index] = line:gsub('StartupUri="[^"]*"', 'StartupUri="Views/MainView.xaml"')
+        local new_line, count = line:gsub('StartupUri="[^"]*"', ('StartupUri="%s"'):format(view_rel))
+        if count > 0 then
+          lines[index] = new_line
+          replaced = true
+        end
       end
     end
-    system.write_file(app_xaml, table.concat(lines, "\n"))
+    if not replaced then
+      core.warn("App.xaml 未找到 StartupUri，保留默认 MainWindow 启动")
+    else
+      local ok, err = system.replace_file_staged(app_xaml, table.concat(lines, "\n"))
+      if not ok then
+        core.warn(("App.xaml 改写失败，保留默认 MainWindow 启动：%s"):format(tostring(err)))
+      else
+        app_ok = true
+      end
+    end
   end
-  return { view_xaml, view_cs, vm_cs }
+
+  -- 仅在 App.xaml 已成功指向 MainView 后才删除模板默认窗口
+  if app_ok then
+    for _, leftover in ipairs({ "MainWindow.xaml", "MainWindow.xaml.cs" }) do
+      local path = vim.fs.joinpath(project_dir, leftover)
+      if system.is_file(path) then
+        local removed, res = pcall(vim.fn.delete, path)
+        if not removed or res ~= 0 then
+          core.warn(("删除 %s 失败，可能与新启动窗口并存"):format(leftover))
+        end
+      end
+    end
+  end
+  return written, app_ok
 end
+-- 测试钩子：headless 回归直接驱动内部实现
+M._scaffold_mvvm = scaffold_mvvm
 
 --- 新建项目（同步执行 dotnet new，便于随后继续脚手架）
 --- @param name string 项目名
@@ -159,9 +238,9 @@ function M.new_project(name, template_name, opts)
     return nil
   end
 
-  local extras = {}
+  local extras, app_ok
   if template.mvvm then
-    extras = scaffold_mvvm(project_dir, name)
+    extras, app_ok = scaffold_mvvm(project_dir, name)
   end
 
   local sln
@@ -217,8 +296,15 @@ function M.new_project(name, template_name, opts)
   history.record_project(root)
 
   core.info(("项目已创建：%s%s"):format(root, sln and ("（解决方案 " .. vim.fs.basename(sln) .. "）") or ""))
-  if #extras > 0 then
-    core.info("MVVM 骨架：Views/MainView.xaml + ViewModels/MainViewModel.cs，App.xaml 已指向 Views/MainView.xaml")
+  if extras and #extras > 0 then
+    -- 实际写入文件的相对路径（视图 / ViewModel），不硬编码目录名
+    local view_rel = (system.relpath(project_dir, extras[1] or "")):gsub("\\", "/")
+    local vm_rel = (system.relpath(project_dir, extras[3] or "")):gsub("\\", "/")
+    if app_ok then
+      core.info(("MVVM 骨架：%s + %s，App.xaml 已指向 %s"):format(view_rel, vm_rel, view_rel))
+    else
+      core.info(("MVVM 文件已生成；默认启动窗口保留（App.xaml 未更新为 %s）"):format(view_rel))
+    end
   end
 
   if opts.open ~= false then

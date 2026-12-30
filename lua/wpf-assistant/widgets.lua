@@ -45,8 +45,9 @@ local function editable_buf(path)
 end
 
 local function extract_attr(attrs, name)
-  return attrs:match("%f[%w_:]" .. name .. '%s*=%s*"([^"]*)"')
-    or attrs:match("%f[%w_:]" .. name .. "%s*=%s*'([^']*)'")
+  -- 词边界含 . 和 :：排除 AutomationProperties.Name 等附加属性，也避免命中 x:Name / TargetName
+  return attrs:match("%f[%w_.:]" .. name .. '%s*=%s*"([^"]*)"')
+    or attrs:match("%f[%w_.:]" .. name .. "%s*=%s*'([^']*)'")
 end
 
 local function mask_xml_comments(text)
@@ -493,7 +494,103 @@ local function write_region(bufnr, path, replace_start, replace_end, new_lines)
   api.nvim_buf_set_lines(bufnr, replace_start - 1, replace_end, false, new_lines)
 end
 
---- 修改控件 x:Name 并同步项目源码中的 "oldName" 字符串引用
+-- ==================== 名称引用工具（重命名 / 复制共用） ====================
+
+--- 名称属性模式：x:Name="..." / x:Name='...' 与 Name="..." / Name='...'
+--- （裸 Name 的词边界含 . 和 :：排除 AutomationProperties.Name、x:Name、TargetName 等）
+local NAME_ATTR_PATTERNS = {
+  '(x%:Name%s*=%s*")([^"]*)(")',
+  "(x%:Name%s*=%s*')([^']*)(')",
+  '(%f[%w_.:]Name%s*=%s*")([^"]*)(")',
+  "(%f[%w_.:]Name%s*=%s*')([^']*)(')",
+}
+
+--- 按出现顺序收集行内的控件名（含子级，去重）
+local function scan_names(lines)
+  local seen, order = {}, {}
+  for _, line in ipairs(lines) do
+    for _, pattern in ipairs(NAME_ATTR_PATTERNS) do
+      for _, name in line:gmatch(pattern) do
+        if name ~= "" and not seen[name] then
+          seen[name] = true
+          order[#order + 1] = name
+        end
+      end
+    end
+  end
+  return order
+end
+
+--- 收集已占用的控件名集合
+local function collect_names(lines)
+  local taken = {}
+  for _, name in ipairs(scan_names(lines)) do
+    taken[name] = true
+  end
+  return taken
+end
+
+--- 在 taken 集合内为 base 分配唯一新名（_copy / _copy1 / _copy2 …），并登记占用
+local function allocate_unique(base, taken)
+  base = (base and base ~= "") and base or "Element"
+  local suffix = "_copy"
+  local attempt = 0
+  while taken[base .. suffix] do
+    attempt = attempt + 1
+    suffix = "_copy" .. attempt
+  end
+  local candidate = base .. suffix
+  taken[candidate] = true
+  return candidate
+end
+
+--- 将行内 x:Name/Name 的值按 map 重写（值不在 map 中则保持原样）
+local function remap_name_attrs(line, map)
+  for _, pattern in ipairs(NAME_ATTR_PATTERNS) do
+    line = line:gsub(pattern, function(head, value, tail)
+      if map[value] then
+        return head .. map[value] .. tail
+      end
+    end)
+  end
+  return line
+end
+
+--- 词边界替换行内名称引用（head_pat 后紧跟 old，且后续不是标识符/点号）
+--- tail_pat 提供时以捕获组约束结尾（x:Reference 位置形式要求后随可选空白 + }），
+--- 替换时原样保留该结尾（包括 = 前的空白）
+--- @return string, integer 新行文本, 替换次数
+local function replace_ref(line, head_pat, old, new, tail_pat)
+  if not line:find(old, 1, true) then
+    return line, 0
+  end
+  local esc_old = old:gsub("%W", "%%%0")
+  local esc_new = new:gsub("%%", "%%%%")
+  if tail_pat then
+    return line:gsub("(" .. head_pat .. ")(" .. esc_old .. ")(" .. tail_pat .. ")", "%1" .. esc_new .. "%3")
+  end
+  -- 行尾补哨兵，使 %f 词边界在行尾也能命中；边界含 =：防止裸 x:Reference 误改 {x:Reference Name=x} 的 Name= 头
+  local out, count = (line .. "\1"):gsub("(" .. head_pat .. ")(" .. esc_old .. ")%f[^%w_.=]", "%1" .. esc_new)
+  return out:sub(1, #out - 1), count
+end
+
+--- 行内同步三种名称引用：ElementName=x、{x:Reference Name=x}（= 前后可有空白）、{x:Reference x}（仅位置形式）
+local function remap_refs(line, map)
+  local refs = 0
+  for old, new in pairs(map) do
+    local count
+    line, count = replace_ref(line, "x:Reference%s+Name%s*=%s*", old, new)
+    refs = refs + count
+    line, count = replace_ref(line, "x:Reference%s+", old, new, "%s*%}")
+    refs = refs + count
+    line, count = replace_ref(line, "ElementName%s*=%s*", old, new)
+    refs = refs + count
+  end
+  return line, refs
+end
+
+--- 修改控件名称（仅当前 XAML 缓冲区；同步缓冲区内 ElementName / x:Reference 引用，
+--- 绝不改写 .cs 等其他文件里的任意字符串）
 local function rename_widget(ctx, item, new_name)
   if not identifier_ok(new_name) then
     return warn("新名称必须是有效标识符")
@@ -506,44 +603,55 @@ local function rename_widget(ctx, item, new_name)
     return
   end
   local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
-  local updated, s, e = bindings.build_xaml_attr_edit(lines, item, "x:Name", new_name)
-  if not item.name then
-    warn("该控件没有 x:Name，已直接写入")
+  -- 新名不得与文件内其他控件重名（未命名控件同样受限）
+  if collect_names(lines)[new_name] then
+    return warn(("新名称 %s 已被文件内其他控件占用"):format(new_name))
   end
-  write_region(buf, ctx.xaml, s, e, updated)
-
-  -- 同步代码引用（有界：仅项目目录的 .cs）
-  local replaced = 0
+  -- 控件用裸 Name= 时更新 Name 而不是追加 x:Name；仅在起始标签（首个 > 之前）检测，
+  -- 不命中子级元素，也不把 AutomationProperties.Name 当作控件名
+  local slice = {}
+  for l = item.start_line, item.end_line do
+    slice[#slice + 1] = lines[l] or ""
+  end
+  local slice_text = table.concat(slice, "\n")
+  local gt = slice_text:find(">", 1, true)
+  local open_text = gt and slice_text:sub(1, gt) or slice_text
+  local attr = "x:Name"
+  if not open_text:match("%f[%w_.:]x:Name%s*=") and open_text:match("%f[%w_.:]Name%s*=") then
+    attr = "Name"
+  end
+  -- 缓冲区内名称引用同步（不改其他文件）
+  local refs = 0
   if item.name then
-    local files = core.find_by_extension(core.project_root(), { "cs" }, { skip = core.skip_dirs })
-    local old_pat = '"%s*' .. item.name:gsub("%W", "%%%0") .. '%s*"'
-    for _, path in ipairs(files) do
-      local cs_buf = vim.fn.bufnr(path)
-      local text
-      if cs_buf >= 0 and api.nvim_buf_is_loaded(cs_buf) then
-        text = table.concat(api.nvim_buf_get_lines(cs_buf, 0, -1, false), "\n")
-      elseif vim.fn.filereadable(path) == 1 then
-        text = table.concat(vim.fn.readfile(path), "\n")
-      else
-        text = ""
-      end
-      local count = 0
-      local new_text = text:gsub(old_pat, function()
-        count = count + 1
-        return '"' .. new_name .. '"'
-      end)
-      if count > 0 then
-        replaced = replaced + count
-        if cs_buf >= 0 and api.nvim_buf_is_loaded(cs_buf) then
-          api.nvim_buf_set_lines(cs_buf, 0, -1, false, vim.split(new_text, "\n", { plain = true }))
-        else
-          vim.fn.writefile(vim.split(new_text, "\n", { plain = true }), path)
-        end
-      end
+    for index, old_line in ipairs(lines) do
+      local new_line, count = remap_refs(old_line, { [item.name] = new_name })
+      refs = refs + count
+      lines[index] = new_line
     end
   end
+  local line_count = #lines
+  local updated, s, e = bindings.build_xaml_attr_edit(lines, item, attr, new_name)
+  if not s then
+    return
+  end
+  if not item.name then
+    warn("该控件没有名称，已直接写入")
+  end
+  -- 原子改写：移除原 s..e 行，在 s 处插入 updated（插入路径会多一行），保留首尾；
+  -- 一次性写回缓冲区（其他行的引用改动不丢，也不会覆盖后续行）
+  local result = {}
+  for index = 1, s - 1 do
+    result[#result + 1] = lines[index]
+  end
+  for _, line in ipairs(updated) do
+    result[#result + 1] = line
+  end
+  for index = e + 1, #lines do
+    result[#result + 1] = lines[index]
+  end
+  write_region(buf, ctx.xaml, 1, line_count, result)
   info(("已重命名 %s → %s%s"):format(item.name or "（无名称）", new_name,
-    replaced > 0 and ("，同步 %d 处代码引用"):format(replaced) or ""))
+    refs > 0 and ("，同步 %d 处 XAML 引用"):format(refs) or ""))
 end
 
 --- 移动控件到另一个父容器（不能移进自己子树）
@@ -580,32 +688,44 @@ local function move_widget(ctx, item, target)
   info(("已移动 %s → %s"):format(item.name or item.kind, target.path))
 end
 
---- 复制控件（x:Name 加后缀保证唯一）
+--- 复制控件：整文件范围内为块内每个带名元素（含子级）分配唯一新名，
+--- 并同步块内的 ElementName / x:Reference 引用
 local function copy_widget(ctx, item)
   local buf = editable_buf(ctx.xaml)
   if not buf then
     return
   end
   local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
+  local taken = collect_names(lines)
   local block = {}
   for l = item.start_line, item.end_line do
     block[#block + 1] = lines[l] or ""
   end
-  local text = table.concat(block, "\n")
-  local suffix = "_copy"
-  local attempt = 0
-  while text:find('x:Name="' .. (item.name or "") .. suffix .. '"') or text:find('Name="' .. (item.name or "") .. suffix .. '"') do
-    attempt = attempt + 1
-    suffix = "_copy" .. attempt
+
+  -- 块内每个名称（含子级）按 XAML 出现顺序分配新唯一名
+  local map = {}
+  for _, old in ipairs(scan_names(block)) do
+    map[old] = allocate_unique(old, taken)
   end
-  if item.name then
-    text = text:gsub('(x:Name=")' .. item.name:gsub("%W", "%%%0") .. '"', "%1" .. item.name .. suffix .. '"')
-    text = text:gsub('(Name=")' .. item.name:gsub("%W", "%%%0") .. '"', "%1" .. item.name .. suffix .. '"', 1)
+
+  local copies = {}
+  for _, line in ipairs(block) do
+    line = remap_name_attrs(line, map)
+    line = select(1, remap_refs(line, map))
+    copies[#copies + 1] = line
   end
-  local copies = vim.split(text, "\n", { plain = true })
-  local insert_at = item.end_line
-  api.nvim_buf_set_lines(buf, insert_at, insert_at, false, copies)
-  info(("已复制 %s%s"):format(item.name or item.kind, item.name and (" → " .. item.name .. suffix) or ""))
+  api.nvim_buf_set_lines(buf, item.end_line, item.end_line, false, copies)
+
+  if next(map) then
+    local renames = {}
+    for old, new in pairs(map) do
+      renames[#renames + 1] = old .. " → " .. new
+    end
+    table.sort(renames)
+    info(("已复制 %s（%s）"):format(item.name or item.kind, table.concat(renames, "、")))
+  else
+    info(("已复制 %s"):format(item.name or item.kind))
+  end
 end
 
 --- 删除控件（保留事件处理函数实现）
@@ -682,7 +802,7 @@ function M.show(file)
   vim.keymap.set("n", "r", function()
     local entry = entry_at_cursor(bufnr)
     if entry then
-      vim.ui.input({ prompt = "新名称（同步代码引用）：", default = entry.name or "" }, function(value)
+      vim.ui.input({ prompt = "新名称：", default = entry.name or "" }, function(value)
         value = vim.trim(value or "")
         if value ~= "" then
           rename_widget(managers[bufnr].ctx, entry, value)
@@ -690,7 +810,7 @@ function M.show(file)
         end
       end)
     end
-  end, { buffer = bufnr, desc = "重命名并同步引用" })
+  end, { buffer = bufnr, desc = "重命名（仅 XAML 内引用）" })
   vim.keymap.set("n", "m", function()
     local state = managers[bufnr]
     local entry = entry_at_cursor(bufnr)
@@ -895,6 +1015,9 @@ end
 M.read_text = read_text
 M.editable_buf = editable_buf
 M.identifier_ok = identifier_ok
+-- 测试钩子：headless 回归直接驱动内部实现
+M._rename_widget = rename_widget
+M._copy_widget = copy_widget
 M.build_widget_lines = build_widget_lines
 M.insert_into_parent = insert_into_parent
 M.write_region = write_region

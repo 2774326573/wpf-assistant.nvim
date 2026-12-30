@@ -135,7 +135,7 @@ end
 --- @param kind_name string
 --- @param class string
 --- @param namespace string
---- @param opts? { view_model?: string }
+--- @param opts? { view_model?: string, view_model_namespace?: string }
 function M.code_behind(kind_name, class, namespace, opts)
   opts = opts or {}
   local info = M.kind(kind_name) or M.kinds.window
@@ -145,7 +145,7 @@ function M.code_behind(kind_name, class, namespace, opts)
 
   local usings = { "using System.Windows;", "using System.Windows.Controls;" }
   if opts.view_model then
-    usings[#usings + 1] = "using " .. namespace .. ".ViewModels;"
+    usings[#usings + 1] = "using " .. (opts.view_model_namespace or (namespace .. ".ViewModels")) .. ";"
   end
   table.sort(usings)
 
@@ -185,13 +185,15 @@ function M.csharp_class(class, namespace)
 end
 
 --- ViewModel 内容（INotifyPropertyChanged 骨架）
+--- @param class string
+--- @param namespace string 完整命名空间（含 .ViewModels 段）
 function M.view_model(class, namespace)
   return table.concat({
     "using System.Collections.Generic;",
     "using System.ComponentModel;",
     "using System.Runtime.CompilerServices;",
     "",
-    ("namespace %s.ViewModels;"):format(namespace),
+    ("namespace %s;"):format(namespace),
     "",
     ("public class %s : INotifyPropertyChanged"):format(class),
     "{",

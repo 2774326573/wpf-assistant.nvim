@@ -535,8 +535,9 @@ function M.build_xaml_attr_edit(lines, item, attr, value)
     slice[#slice + 1] = lines[l] or ""
   end
   local joined = table.concat(slice, "\n")
-  local pat_dq = "(%f[%w_:]" .. attr .. '%s*=%s*)"[^"]*"'
-  local pat_sq = "(%f[%w_:]" .. attr .. "%s*=%s*)'[^']*'"
+  -- 词边界含 . 和 :：Name 永不命中 AutomationProperties.Name 等附加属性
+  local pat_dq = "(%f[%w_.:]" .. attr .. '%s*=%s*)"[^"]*"'
+  local pat_sq = "(%f[%w_.:]" .. attr .. "%s*=%s*)'[^']*'"
   local escaped_val = value:gsub("%%", "%%%%")
 
   if joined:match(pat_dq) then

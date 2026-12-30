@@ -252,19 +252,31 @@ function M.new_xaml(kind_name, name, opts)
   local is_view = kind_name == "view" or opts.view_model
   local view_model_class = is_view and M.view_model_name(class) or nil
 
+  -- ViewModel 实际命名空间（项目根 ViewModels/ 目录），供 code-behind 的 using 使用
+  local project_dir = project and core.project_dir(project)
+  local vm_dir, vm_path, vm_namespace
+  if is_view and view_model_class then
+    vm_dir = vim.fs.joinpath(project_dir or root, config.get_value("directories.viewmodels", "ViewModels"))
+    if not system.is_dir(vm_dir) then
+      pcall(vim.fn.mkdir, vm_dir, "p")
+    end
+    vm_path = vim.fs.joinpath(vm_dir, view_model_class .. ".cs")
+    vm_namespace = M.namespace_for(vm_path, project)
+  end
+
   local ok, err = system.write_file(xaml_path, templates.xaml(kind_name, class, namespace))
   if not ok then
     core.error(("写入 %s 失败：%s"):format(xaml_path, tostring(err)))
     return nil
   end
 
-  local project_dir = project and core.project_dir(project)
   local entries = {
     { kind = kind_name, rel_path = project_dir and vim.fs.relpath(project_dir, xaml_path) or class .. ".xaml" },
   }
 
   local code_behind = templates.code_behind(kind_name, class, namespace, {
     view_model = is_view and view_model_class or nil,
+    view_model_namespace = vm_namespace,
   })
   local code_behind_path
   if code_behind then
@@ -284,15 +296,8 @@ function M.new_xaml(kind_name, name, opts)
   end
 
   if is_view and view_model_class then
-    local vm_dir = vim.fs.joinpath(core.project_dir(project), config.get_value("directories.viewmodels", "ViewModels"))
-    if not system.is_dir(vm_dir) then
-      pcall(vim.fn.mkdir, vm_dir, "p")
-    end
-    local vm_path = vim.fs.joinpath(vm_dir, view_model_class .. ".cs")
-    local vm_namespace = M.namespace_for(vm_path, project)
-    local vm_namespace_base = (vm_namespace:gsub("%.ViewModels$", ""))
     if not system.is_file(vm_path) then
-      local vm_ok, vm_err = system.write_file(vm_path, templates.view_model(view_model_class, vm_namespace_base))
+      local vm_ok, vm_err = system.write_file(vm_path, templates.view_model(view_model_class, vm_namespace))
       if vm_ok then
         entries[#entries + 1] = {
           kind = "class",
@@ -417,7 +422,7 @@ function M.generate_view(xaml_path)
     pcall(vim.fn.mkdir, vm_dir, "p")
   end
   local vm_path = vim.fs.joinpath(vm_dir, view_model_class .. ".cs")
-  local namespace = (M.namespace_for(vm_path, project):gsub("%.ViewModels$", ""))
+  local namespace = M.namespace_for(vm_path, project)
 
   if not system.is_file(vm_path) then
     local ok, err = system.write_file(vm_path, templates.view_model(view_model_class, namespace))
