@@ -20,6 +20,22 @@ Neovim 的 .NET / WPF 项目助手，功能布局参考 [qt-assistant.nvim](http
 - **NuGet 管理**：依赖清单（`dotnet list package --format json`，可含传递依赖）、添加 / 升级 / 移除包、生成依赖文档
 - **非 SDK 工程适配**：SDK 风格工程靠通配符自动包含新文件；老式 `.csproj` 才会把新文件写进 `ItemGroup`
 
+### Phase 1 —— 项目设置（Qt parity）
+
+- **`WpfSettings`（`<leader>wg`）**：聚合的项目设置菜单——概览当前工程的构建目标/配置/预设/SDK 钉版/备份，以及下面所有动作
+- **`WpfWizard`**：一体化创建向导——模板 → 项目名 → 目录 → `src`/`flat` 布局 → 解决方案 → xUnit 测试，创建后可选生成默认构建预设 + 运行配置，并把 SDK 钉版写进新工程的 `global.json`；任一步取消即中止
+- **`WpfBuildPreset [name]` / `WpfProfiles [name]`**：按项目根持久化的命名构建预设（配置/目标类型/附加参数如 `-p:Platform=x64`/环境变量）与运行配置（程序参数/环境变量），支持创建/选择/编辑/删除与活动项。应用时经 `build_manager` 组装 **argv 数组直接交给 `jobstart`——不经过 shell**；含空格/空串的参数（`-p:X="a b"`、`"C:\Program Files\app.exe"`）在编辑表单里可无损往返
+- **`WpfSelectSdk`**：列出 `dotnet --list-sdks` 并把所选版本写入工程根 `global.json` 的 `sdk.version`；既有 `rollForward`/`allowPrerelease` 与其它顶层字段全部保留，解析失败时不覆盖，写入走临时文件原子替换
+- **`WpfBackup`**：把 `*.csproj`/`*.sln`/`*.slnx`/`global.json` 复制到 `<root>/.wpf-backup/<YYYYMMDD-HHMMSS>[-n]/`（保留相对目录）。**只增不改**：同一秒自动加序号保证唯一，源文件不移动不删除，全部复制失败会回滚空目录，`.wpf-backup/` 已从项目扫描/发现中排除
+
+### Phase 2 —— 模板 / 脚本 / 依赖健康（Qt parity 收尾）
+
+- **用户文本模板**：`:WpfTemplatesOpenCustomDir` 打开模板目录（项目内 `.wpf-templates/` 优先，否则全局 `stdpath("data")/wpf-assistant/templates`，空目录自动写占位符说明 README）；`:WpfTemplatesReload` 重载。文件按 `<kind>.<扩展名>` 命名（`window.xaml`、`usercontrol.xaml`、`page.xaml`、`resource_dictionary.xaml`、`view.xaml`、`class.cs`、`view_model.cs`），`:WpfNewXaml` / `:WpfNewClass`（及 MVVM ViewModel 生成）优先使用，内置模板始终兜底。替换为**纯文本字面量**：`{{CLASS}}`/`{{NAME}}`、`{{NAMESPACE}}`、`{{FILE_NAME}}`、`{{DATE}}`、`{{YEAR}}`，另有 `{{VIEW}}` 等附加变量；未知占位符原样保留。**模板内容不会被解释或执行。**
+- **`WpfPackageDoctor`**：只读依赖诊断——逐个 `.csproj` 报告缺 `obj/project.assets.json`（需还原）、`PackageReference` 在 `dotnet list package` 输出中未出现、旧式 `packages.config` / `nuget.config` 提示
+- **`WpfPackageSync`**：对记忆的构建目标执行 `dotnet restore`（复用 `build_manager.restore`）
+- **`WpfScripts` / `WpfScriptsStop` / `WpfScriptsStatus`**：发现项目脚本（默认 `ps1`/`cmd`/`bat`/`sh`/`py`，可用 `scripts.extensions` 配置），提供编辑/复制路径/状态；执行必须**逐次显式确认**（确认框展示完整命令），按扩展名组装 argv（PowerShell `-File`、`cmd /c`、`sh`、`python`）——无 shell 字符串，在受管终端分栏运行，带**硬超时**（`scripts.timeout`，默认 300 秒）。停止/超时/退出 Neovim（`VimLeavePre`）都会清理整个进程树（Windows `taskkill /T /F`）。绝不自动执行，同一时间只允许一个脚本
+- **`WpfGuide` / `WpfReference`**：工作流指南与命令/特性速查，并汇总事件/Command 检查（`:WpfEvents`、`:WpfCheckEvents` 等）、设计器/XAML 入口与调试菜单快捷键
+
 ## 依赖
 
 | 依赖 | 必需 | 说明 |
@@ -130,6 +146,16 @@ require("wpf-assistant").setup({
   packages = {
     include_transitive = false, -- 依赖清单是否默认带传递依赖
   },
+  -- 用户文本模板（WpfTemplatesOpenCustomDir / WpfTemplatesReload；纯文本占位符替换，不执行模板）
+  templates = {
+    custom_dir = nil,             -- 默认 stdpath("data")/wpf-assistant/templates
+    project_dirname = ".wpf-templates", -- 项目内模板目录，优先于全局目录
+  },
+  -- 项目脚本（WpfScripts；仅显式确认后执行，无 shell，超时强停并清理进程树）
+  scripts = {
+    timeout = 300,                                   -- 秒；到点强制停止
+    extensions = { "ps1", "cmd", "bat", "sh", "py" },
+  },
   enable_default_keymaps = true,
   keymaps = { prefix = "<leader>w", preset = "compact" }, -- compact | full | minimal
 })
@@ -150,6 +176,7 @@ require("wpf-assistant").setup({
 | 键位 | 动作 |
 | --- | --- |
 | `<leader>wa` | WPF 主菜单 |
+| `<leader>wg` | 项目设置菜单（预设/运行配置/SDK/备份/向导） |
 | `<leader>wp` | 新建项目 |
 | `<leader>wo` | 打开项目 |
 | `<leader>wb` | 构建（Debug） |
@@ -234,6 +261,13 @@ require("wpf-assistant").setup({
 | `:WpfUpdatePackage [pkg]` / `:WpfRemovePackage [pkg]` | 升级到最新 / 移除包 |
 | `:WpfNuGet` | NuGet 包管理菜单 |
 | `:WpfDoctor` | 环境诊断 |
+| `:WpfSettings` / `:WpfWizard` | 项目设置菜单 / 项目创建向导（Phase 1） |
+| `:WpfBuildPreset [name]` / `:WpfProfiles [name]` | 应用/管理命名构建预设 / 运行配置（缺省弹菜单） |
+| `:WpfSelectSdk` / `:WpfBackup` | SDK 钉版写入 global.json（保留其它字段）/ 工程文件时间戳备份 |
+| `:WpfGuide` / `:WpfReference` | 工作流指南 / 命令与特性速查 |
+| `:WpfTemplatesOpenCustomDir` / `:WpfTemplatesReload` | 打开用户文本模板目录 / 重载（纯文本占位符，不执行模板） |
+| `:WpfScripts` / `:WpfScriptsStop` / `:WpfScriptsStatus` | 项目脚本列出-编辑-确认执行 / 停止（清理进程树）/ 状态 |
+| `:WpfPackageDoctor` / `:WpfPackageSync` | 依赖健康诊断（只读）/ 同步还原依赖（dotnet restore） |
 | `:WpfHelp` | 帮助（键位 + 说明） |
 | `:WpfCommands` | 命令速查 |
 
@@ -270,6 +304,16 @@ require("wpf-assistant").setup({
 :WpfDoctor
 ```
 
+## 安全模型与限制
+
+- **不经 shell**：构建 / 包 / 脚本 / 运行类命令全部是 argv 数组直接交给 `jobstart`，用户输入不会拼进 shell 字符串
+- **脚本绝不自动执行**：`:WpfScripts` 只列出文件；每次执行都要显式确认（确认框展示完整命令），带硬超时（`scripts.timeout`），停止/超时/退出 Neovim 都会先有界等待 `taskkill /T /F` 清理整个进程树、再 jobstop 兜底；PowerShell 不附加 `-ExecutionPolicy Bypass`；批处理路径含空格或 cmd 元字符时拒绝执行
+- **模板是惰性文本**：占位符只做字面替换，模板内容不会被求值（无 Lua/Vimscript），未知占位符原样保留，内置模板始终兜底
+- **`WpfSelectSdk` 只改 `sdk.version`**：`global.json` 其余字段保留，解析失败时不覆盖
+- **`WpfBackup` 只增不改**：源文件与既有备份不移动、不覆盖、不删除；`.wpf-backup/` 已从扫描与项目发现中排除
+- **`WpfPackageDoctor` 只读**；`:WpfPackageSync` 只对记忆的构建目标执行 `dotnet restore`
+- 插件不下载任何东西；脚本/包功能依赖 `dotnet` / `powershell` / `python` 已在 PATH。旧式 `packages.config` 工程会被诊断标记，但 PackageReference 类命令可能不适用
+
 ## 调试说明
 
 - 启动程序路径优先用 `dotnet msbuild <csproj> -getProperty:TargetPath -p:Configuration=<配置>` 解析，
@@ -285,7 +329,9 @@ require("wpf-assistant").setup({
   `templates`（XAML/C#/csproj 模板）、`file_manager`（新建文件与登记）、`project_manager`（工程管理）、
   `build_manager`（dotnet 任务）、`designer`（设计器）、`debug`（nvim-dap + netcoredbg）、
   `lsp`（语言服务器与还原产物）、`docs`（文档生成）、`packages`（NuGet）、
-  `history`（历史与偏好）、`ui`（选择器/菜单/报告）、`doctor`（诊断）
+  `history`（历史与偏好）、`ui`（选择器/菜单/报告）、`doctor`（诊断），
+  以及 Phase 1/2 的 `presets`（构建预设/运行配置）、`sdk`、`backup`、`settings`、
+  `custom_templates`（用户文本模板）、`scripts`（项目脚本）、`guide`（指南/速查）
 - **扩展名匹配用函数谓词**：`vim.fs.find()` / `vim.fs.root()` 对字符串/表形式的 `names` 只做精确 basename
   匹配，`"*.csproj"` 这类通配符不会命中（见 `:help vim.fs.find`），所以插件统一用
   `function(name) return name:match("%.csproj$") end` 形式
@@ -324,7 +370,14 @@ require("wpf-assistant").setup({
 nvim --headless -n -i NONE -u tests/minimal_init.lua -c "lua dofile('tests/run.lua')"
 nvim --headless -u NONE -i NONE -n -l scripts/qt_parity_test.lua
 nvim --headless -u NONE -i NONE -n -l scripts/environment_test.lua
+nvim --headless -u NONE -i NONE -n -l scripts/phase1_settings_test.lua
+nvim --headless -u NONE -i NONE -n -l scripts/phase2_test.lua
 ```
+
+`phase1_settings_test.lua` 与 `phase2_test.lua` 为全桩测试（不执行 dotnet/shell/脚本），
+覆盖 Phase 1/2：预设/运行配置 CRUD 与 argv/env 直通、`global.json` 字段保留、只增备份、
+用户模板字面替换与内置兜底、脚本发现/argv/停止（`taskkill /T /F` 进程树清理）、
+依赖诊断对照与指南/速查缓冲区。
 
 最近一次验证结果（2026-12-21）：
 - `tests/run.lua`：**14 passed, 0 failed**（含 `property_dropdown`、`widget_panel`、`designer.select`、`lextudio._should_skip_dll`）

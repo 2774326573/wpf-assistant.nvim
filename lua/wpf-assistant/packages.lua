@@ -259,4 +259,113 @@ function M.menu()
   end)
 end
 
+-- ==================== 依赖诊断 / 同步还原（WpfPackageDoctor / WpfPackageSync） ====================
+
+--- 解析 csproj 文本里的 <PackageReference ... />（自闭合或成对标签）：
+--- Include 与 Version 分别从完整标签属性中提取，与属性顺序无关
+--- @param content string
+--- @return { name: string, version: string|nil }[]
+function M.parse_references(content)
+  local refs, seen = {}, {}
+  for attrs in content:gmatch("<%s*PackageReference%s+([^>]-)/?>") do
+    local include = attrs:match('Include%s*=%s*"([^"]*)"')
+    if include and include ~= "" and not seen[include] then
+      seen[include] = true
+      local version = attrs:match('Version%s*=%s*"([^"]*)"')
+      refs[#refs + 1] = { name = include, version = version ~= "" and version or nil }
+    end
+  end
+  return refs
+end
+
+--- 解析 `dotnet list package` 文本输出里的包 ID（`> <ID> <版本>` 行），小写键集合
+--- @param listed_text string
+--- @return table<string, boolean>
+function M.parse_listed_packages(listed_text)
+  local listed = {}
+  for _, line in ipairs(vim.split(listed_text or "", "\n", { plain = true })) do
+    local name = line:match("^%s*>%s*([^%s]+)")
+    if name then
+      listed[name:lower()] = true
+    end
+  end
+  return listed
+end
+
+--- 纯函数：csproj 引用与已列出的包 ID 精确对照（大小写不敏感；不做子串匹配）
+--- @param refs { name: string, version: string|nil }[]
+--- @param listed string|table `dotnet list package` 输出文本，或 parse_listed_packages 的结果
+--- @return { name: string, version: string|nil }[] missing 没有出现在清单里的引用
+function M.diff_references(refs, listed)
+  local listed_set = type(listed) == "table" and listed or M.parse_listed_packages(listed)
+  local missing = {}
+  for _, ref in ipairs(refs or {}) do
+    if not listed_set[ref.name:lower()] then
+      missing[#missing + 1] = ref
+    end
+  end
+  return missing
+end
+
+--- WpfPackageDoctor：依赖健康诊断报告（只读，不改任何文件）
+function M.doctor()
+  local root = core.project_root()
+  local lsp = require("wpf-assistant.lsp")
+  local dotnet = system.detect_dotnet()
+  local lines = {
+    "# WPF Assistant 依赖诊断",
+    "",
+    ("- 项目根：`%s`"):format(root),
+    ("- dotnet：`%s`"):format(dotnet or "未找到（诊断不完整）"),
+    "",
+  }
+  local projects = core.projects(root)
+  if #projects == 0 then
+    lines[#lines + 1] = "项目里没有 .csproj"
+  end
+  for _, project in ipairs(projects) do
+    local rel = system.relpath(root, project)
+    local refs = M.parse_references(table.concat(system.read_lines(project), "\n"))
+    lines[#lines + 1] = ("## %s（%d 个直接引用）"):format(rel, #refs)
+    if not lsp.has_assets(project) then
+      lines[#lines + 1] = "- ⚠ 未还原：缺 obj/project.assets.json → `:WpfPackageSync`"
+    end
+    local listed_text = nil
+    if dotnet then
+      -- --no-restore：诊断绝不触发隐式还原
+      local result = system.run_sync({ dotnet, "list", project, "package", "--no-restore" }, { cwd = root })
+      if result.ok then
+        listed_text = result.stdout or ""
+      end
+      -- list 失败属于未知信息：跳过对照，不当作问题上报
+    end
+    if listed_text then
+      local missing = M.diff_references(refs, listed_text)
+      for _, ref in ipairs(missing) do
+        lines[#lines + 1] = ("- ⚠ `%s` 在 list 输出里未出现（可能未还原或写法差异）"):format(ref.name)
+      end
+    elseif dotnet then
+      lines[#lines + 1] = "- （list 输出不可用，已跳过引用对照）"
+    end
+    for _, ref in ipairs(refs) do
+      lines[#lines + 1] = ("- %s%s"):format(ref.name, ref.version and ("  " .. ref.version) or "")
+    end
+    lines[#lines + 1] = ""
+  end
+  for _, name in ipairs({ "nuget.config", "NuGet.config", "packages.config" }) do
+    local path = vim.fs.joinpath(root, name)
+    if system.is_file(path) then
+      lines[#lines + 1] = ("- 发现 `%s`（%s）"):format(name, name == "packages.config" and "旧式项目，PackageReference 命令可能不适用" or "NuGet 源配置")
+    end
+  end
+  ui.scratch("WpfAssistant://package-doctor", lines)
+end
+
+--- WpfPackageSync：对当前构建目标执行 dotnet restore（复用 build_manager）
+function M.sync()
+  local build_manager = require("wpf-assistant.build_manager")
+  core.info("正在同步依赖（dotnet restore）…")
+  build_manager.restore()
+end
+
 return M

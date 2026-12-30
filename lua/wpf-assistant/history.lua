@@ -106,6 +106,18 @@ function M.clear(root)
   end
 end
 
+--- 清空某项目已保存的全部偏好（预设/运行配置/活动项/构建目标等），返回条目（不存在为 nil）
+--- @param root? string
+--- @return table|nil
+function M.clear_prefs(root)
+  local entry = project_entry(root or vim.fn.getcwd(), false)
+  if entry then
+    entry.prefs = {}
+    save()
+  end
+  return entry
+end
+
 function M.get_pref(root, name, fallback)
   local entry = project_entry(root or vim.fn.getcwd(), false)
   if not entry or type(entry.prefs) ~= "table" then

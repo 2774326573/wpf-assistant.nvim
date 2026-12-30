@@ -80,13 +80,22 @@ function M.restore()
 end
 
 --- @param configuration? string 默认用当前配置
---- @param opts? { run_after?: boolean }
+--- @param opts? { run_after?: boolean, target_kind?: string, extra_args?: string[], env?: table, on_success?: fun() }
+--- @return boolean 是否真正发起了构建任务
 function M.build(configuration, opts)
   opts = opts or {}
   local ctx = M.context()
   local conf = configuration or ctx.configuration
   if not require_target(ctx) then
-    return
+    return false
+  end
+  local target = ctx.target
+  if opts.target_kind == "solution" or opts.target_kind == "project" then
+    target = core.build_target(ctx.root, opts.target_kind)
+    if not target then
+      core.error(("按目标 %s 未找到对应的 .sln/.csproj（%s）"):format(opts.target_kind, ctx.root))
+      return false
+    end
   end
   local on_exit
   if opts.run_after or opts.on_success then
@@ -101,11 +110,15 @@ function M.build(configuration, opts)
       end
     end
   end
-  run(ctx, { ctx.dotnet, "build", ctx.target, "-c", conf }, "build-" .. conf, {
+  local argv = { ctx.dotnet, "build", target, "-c", conf }
+  vim.list_extend(argv, type(opts.extra_args) == "table" and opts.extra_args or {})
+  return run(ctx, argv, "build-" .. conf, {
     kind = "build",
     configuration = conf,
+    target = target,
+    env = opts.env,
     on_exit = on_exit,
-  })
+  }) ~= nil
 end
 
 function M.build_release()
@@ -116,8 +129,10 @@ function M.build_and_run()
   M.build(nil, { run_after = true })
 end
 
-local function launch_program(ctx, program)
+local function launch_program(ctx, program, opts)
+  opts = opts or {}
   local run_output = require("wpf-assistant.run_output")
+  local extra_args = type(opts.args) == "table" and opts.args or {}
   local argv, cwd, gui
   if program and system.is_file(program) then
     cwd = vim.fs.dirname(program)
@@ -132,7 +147,11 @@ local function launch_program(ctx, program)
     cwd = ctx.root
     argv = { ctx.dotnet, "run", "--project", ctx.project, "-c", ctx.configuration }
     gui = false
+    if #extra_args > 0 then
+      argv[#argv + 1] = "--"
+    end
   end
+  vim.list_extend(argv, extra_args)
 
   history.add({
     root = ctx.root,
@@ -142,33 +161,44 @@ local function launch_program(ctx, program)
     configuration = ctx.configuration,
     target = ctx.project,
   })
-  run_output.start(argv, cwd, gui)
+  run_output.start(argv, cwd, gui, type(opts.env) == "table" and opts.env or nil)
+  return true
 end
 
+--- @param opts? { skip_build?: boolean, configuration?: string, args?: string[], env?: table }
+--- @return boolean 是否真正发起了运行/构建任务
 function M.run(opts)
   opts = opts or {}
   local ctx = M.context()
+  if type(opts.configuration) == "string" and opts.configuration ~= "" then
+    ctx.configuration = opts.configuration
+  end
   if not require_project(ctx) then
-    return
+    return false
   end
 
   local debug = require("wpf-assistant.debug")
   local program = debug.conventional_program_path(ctx.project, ctx.configuration)
   if program and system.is_file(program) then
-    return launch_program(ctx, program)
+    return launch_program(ctx, program, opts) == true
   end
 
   if not opts.skip_build then
     core.info("未找到已构建产物，先构建再运行…")
-    return M.build(nil, {
+    return M.build(opts.configuration, {
       on_success = function()
-        M.run({ skip_build = true })
+        M.run({
+          skip_build = true,
+          configuration = opts.configuration,
+          args = opts.args,
+          env = opts.env,
+        })
       end,
-    })
+    }) == true
   end
 
   program = debug.program_path(ctx.project, ctx.configuration)
-  launch_program(ctx, program)
+  return launch_program(ctx, program, opts) == true
 end
 
 function M.output()

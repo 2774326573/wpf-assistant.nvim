@@ -121,6 +121,94 @@ command("WpfInfo", function()
   require("wpf-assistant").info()
 end, { desc = "工程信息" })
 
+-- ==================== 项目设置 / 预设 / SDK / 备份 ====================
+
+command("WpfSettings", function()
+  require("wpf-assistant").show_settings()
+end, { desc = "WPF Assistant 项目设置菜单" })
+
+command("WpfWizard", function()
+  require("wpf-assistant").new_project_wizard()
+end, { desc = "项目创建向导（模板/目录/解决方案/测试/SDK/预设一体）" })
+
+command("WpfBuildPreset", function(args)
+  local name = vim.trim(args.args)
+  if name == "" then
+    require("wpf-assistant").build_preset_menu()
+  else
+    require("wpf-assistant").apply_build_preset(name)
+  end
+end, {
+  nargs = "?",
+  desc = "应用/管理命名构建预设 [name]（缺省弹出菜单）",
+  complete = function(arg_lead)
+    local ok, matches = pcall(require, "wpf-assistant.presets")
+    return ok and matches.complete("presets", arg_lead) or {}
+  end,
+})
+
+command("WpfProfiles", function(args)
+  local name = vim.trim(args.args)
+  if name == "" then
+    require("wpf-assistant").profiles_menu()
+  else
+    require("wpf-assistant").apply_run_profile(name)
+  end
+end, {
+  nargs = "?",
+  desc = "应用/管理命名运行配置 [name]（缺省弹出菜单）",
+  complete = function(arg_lead)
+    local ok, matches = pcall(require, "wpf-assistant.presets")
+    return ok and matches.complete("profiles", arg_lead) or {}
+  end,
+})
+
+command("WpfSelectSdk", function()
+  require("wpf-assistant").select_sdk()
+end, { desc = "列出 dotnet SDK 并钉到 global.json（保留其它字段）" })
+
+command("WpfBackup", function()
+  require("wpf-assistant").backup_project()
+end, { desc = "备份 csproj/sln/slnx/global.json（时间戳唯一目录，只增不改）" })
+
+-- ==================== 指南 / 模板 / 脚本 / 依赖诊断（Phase 2） ====================
+
+command("WpfGuide", function()
+  require("wpf-assistant").show_guide()
+end, { desc = "WPF Assistant 工作流指南" })
+
+command("WpfReference", function()
+  require("wpf-assistant").show_reference()
+end, { desc = "命令与特性速查（事件/设计器/调试入口）" })
+
+command("WpfTemplatesOpenCustomDir", function()
+  require("wpf-assistant").templates_open_custom_dir()
+end, { desc = "打开用户文本模板目录（项目内 .wpf-templates 优先）" })
+
+command("WpfTemplatesReload", function()
+  require("wpf-assistant").templates_reload()
+end, { desc = "重载用户文本模板" })
+
+command("WpfScripts", function()
+  require("wpf-assistant").scripts_menu()
+end, { desc = "项目脚本（编辑 / 显式确认后执行）" })
+
+command("WpfScriptsStop", function()
+  require("wpf-assistant").scripts_stop()
+end, { desc = "停止运行中的项目脚本（清理进程树）" })
+
+command("WpfScriptsStatus", function()
+  require("wpf-assistant").scripts_status()
+end, { desc = "查看运行中的项目脚本状态" })
+
+command("WpfPackageDoctor", function()
+  require("wpf-assistant").package_doctor()
+end, { desc = "NuGet 依赖健康诊断（只读）" })
+
+command("WpfPackageSync", function()
+  require("wpf-assistant").package_sync()
+end, { desc = "同步还原依赖（dotnet restore）" })
+
 -- ==================== XAML ====================
 
 command("WpfNewXaml", function(args)

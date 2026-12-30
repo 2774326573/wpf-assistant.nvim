@@ -61,6 +61,15 @@ function M.input(prompt, default, callback)
   end)
 end
 
+--- 同 input，但允许提交空串（取消仍是 nil）：用于“留空=跟随默认”的表单
+function M.input_optional(prompt, default, callback)
+  vim.ui.input({ prompt = prompt .. "：", default = default }, function(value)
+    if value ~= nil and callback then
+      callback(value)
+    end
+  end)
+end
+
 function M.confirm(message, callback)
   vim.ui.select({ "是", "否" }, { prompt = message }, function(choice)
     if callback then
@@ -140,6 +149,21 @@ function M.main_menu()
       },
     },
     {
+      label = "项目设置",
+      items = {
+        { "项目设置菜单（WpfSettings）", wpf.show_settings },
+        { "项目创建向导（WpfWizard）", wpf.new_project_wizard },
+        { "构建预设（WpfBuildPreset）", wpf.build_preset_menu },
+        { "运行配置（WpfProfiles）", wpf.profiles_menu },
+        { "选择 .NET SDK（WpfSelectSdk）", wpf.select_sdk },
+        { "备份工程文件（WpfBackup）", wpf.backup_project },
+        { "查看工程备份", wpf.backup_report },
+        { "项目脚本（WpfScripts）", wpf.scripts_menu },
+        { "用户模板目录（WpfTemplatesOpenCustomDir）", wpf.templates_open_custom_dir },
+        { "重载用户模板（WpfTemplatesReload）", wpf.templates_reload },
+      },
+    },
+    {
       label = "NuGet / 文档",
       items = {
         { "依赖清单", wpf.list_packages },
@@ -152,6 +176,8 @@ function M.main_menu()
         { "移除包…", function()
           wpf.remove_package()
         end },
+        { "依赖诊断（WpfPackageDoctor）", wpf.package_doctor },
+        { "同步还原依赖（WpfPackageSync）", wpf.package_sync },
         { "生成工程总览文档", function()
           wpf.generate_doc("project_doc")
         end },
@@ -212,6 +238,8 @@ function M.main_menu()
           wpf.docs()
         end },
         { "重建离线文档索引（WpfDocsRebuild）", wpf.docs_rebuild },
+        { "工作流指南（WpfGuide）", wpf.show_guide },
+        { "命令与特性速查（WpfReference）", wpf.show_reference },
         { "最近任务（重跑）", wpf.show_history },
         { "帮助", wpf.show_help },
         { "命令速查", wpf.show_commands },

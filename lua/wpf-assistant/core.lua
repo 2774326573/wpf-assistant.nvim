@@ -36,6 +36,7 @@ M.skip_dirs = {
   "node_modules",
   "packages",
   "TestResults",
+  ".wpf-backup",
   ".venv",
   "$Recycle.Bin",
   "System Volume Information",
@@ -534,22 +535,56 @@ function M.format_command(args)
   return table.concat(parts, " ")
 end
 
+--- 为终端任务开底部分栏 + 全新 scratch 缓冲区。
+--- split 会把当前缓冲区一起带进新窗口：直接在"当前缓冲区"上改名会把活源文件缓冲区改掉，
+--- 且 term 作业要求未修改缓冲区（源文件有未保存修改时第二次运行会失败）——
+--- 所以新窗口必须 enew 换成任务专用缓冲；任一步失败都关掉分栏安全中止，原缓冲区原样保留。
+--- @param height number|nil
+--- @param title string
+--- @param root string
+--- @return integer|nil buffer 失败返回 nil
+local function open_task_split(height, title, root)
+  local before_windows = #vim.api.nvim_list_wins()
+  local source_buffer = vim.api.nvim_get_current_buf()
+  height = math.max(5, math.min(height or 15, (vim.o.lines or 24) - 4))
+  local ok = pcall(vim.cmd, ("botright %dsplit"):format(height))
+  if not ok then
+    ok = pcall(vim.cmd, "botright split")
+  end
+  if not ok or #vim.api.nvim_list_wins() <= before_windows then
+    return nil
+  end
+  if not pcall(vim.cmd, "enew") then
+    pcall(vim.api.nvim_win_close, 0, false)
+    return nil
+  end
+  local buffer = vim.api.nvim_get_current_buf()
+  if buffer == source_buffer then
+    pcall(vim.api.nvim_win_close, 0, false)
+    return nil
+  end
+  pcall(vim.api.nvim_buf_set_name, buffer, "WpfAssistant://" .. title)
+  vim.bo[buffer].buflisted = false
+  vim.b[buffer].wpf_assistant_root = root
+  return buffer
+end
+
 --- 在底部终端分栏里异步执行命令
 --- @param args string[]
 --- @param title string 终端缓冲区标题（WpfAssistant://<title>）
 --- @param root? string 工作目录，默认当前项目根
---- @param opts? table 可选：kind / configuration / target / record / on_exit(code)
+--- @param opts? table 可选：kind / configuration / target / record / env / on_exit(code)
 function M.run_in_terminal(args, title, root, opts)
   opts = opts or {}
   root = root or M.project_root()
 
   local buffer
   if opts.buffer_name ~= false then
-    M.open_split(config.get_value("build.terminal.height", 15))
-    buffer = vim.api.nvim_get_current_buf()
-    pcall(vim.api.nvim_buf_set_name, buffer, "WpfAssistant://" .. title)
-    vim.bo.buflisted = false
-    vim.b[buffer].wpf_assistant_root = root
+    buffer = open_task_split(config.get_value("build.terminal.height", 15), title, root)
+    if not buffer then
+      M.error(("无法为任务「%s」打开终端分栏（当前缓冲区已原样保留）"):format(title))
+      return nil
+    end
   end
 
   if opts.record ~= false then
@@ -563,7 +598,7 @@ function M.run_in_terminal(args, title, root, opts)
     })
   end
 
-  local job = vim.fn.jobstart(args, {
+  local job_opts = {
     cwd = root,
     term = true,
     on_exit = function(_, code)
@@ -576,8 +611,17 @@ function M.run_in_terminal(args, title, root, opts)
         end
       end)
     end,
-  })
+  }
+  if type(opts.env) == "table" and not vim.tbl_isempty(opts.env) then
+    job_opts.env = opts.env
+  end
+
+  local job = vim.fn.jobstart(args, job_opts)
   if job <= 0 then
+    if buffer then
+      -- jobstart 失败：关掉刚开的任务分栏，不留孤儿空分栏
+      pcall(vim.api.nvim_win_close, 0, false)
+    end
     M.error(("无法启动命令：%s"):format(M.format_command(args)))
     return nil
   end

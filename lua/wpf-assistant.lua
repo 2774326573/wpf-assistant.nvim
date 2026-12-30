@@ -84,6 +84,7 @@ function M.setup_keymaps()
   if preset == "compact" then
     -- 高频操作直达；其余功能走主菜单和 :Wpf* 命令（与 qt-assistant 键位布局完全对齐）
     bind("a", M.show_menu, "Assistant 菜单")
+    bind("g", M.show_settings, "项目设置（预设/运行配置/SDK/备份）")
     bind("p", M.new_project_interactive, "新建项目")
     bind("o", M.open_project_interactive, "打开项目")
     bind("b", function()
@@ -176,6 +177,7 @@ function M.setup_keymaps()
   bind("L", M.lsp_info, "C# LSP 状态")
   bind("F", M.generate_doc, "生成文档")
   bind("Q", M.packages_menu, "NuGet 包管理")
+  bind("E", M.show_settings, "项目设置（预设/运行配置/SDK/备份）")
   M._setup_context_keymaps()
 end
 
@@ -357,6 +359,86 @@ end
 
 function M.info()
   require("wpf-assistant.project_manager").info()
+end
+
+-- ==================== 项目设置（预设 / 运行配置 / SDK / 备份 / 向导） ====================
+
+function M.show_settings()
+  require("wpf-assistant.settings").show()
+end
+
+function M.new_project_wizard()
+  require("wpf-assistant.project_manager").wizard()
+end
+
+function M.build_preset_menu()
+  require("wpf-assistant.presets").menu()
+end
+
+function M.profiles_menu()
+  require("wpf-assistant.presets").profiles_menu()
+end
+
+--- @param name? string 缺省用活动预设
+function M.apply_build_preset(name)
+  return require("wpf-assistant.presets").apply_build(name)
+end
+
+--- @param name? string 缺省用活动配置
+function M.apply_run_profile(name)
+  return require("wpf-assistant.presets").apply_run(name)
+end
+
+function M.select_sdk()
+  require("wpf-assistant.sdk").select()
+end
+
+function M.backup_project()
+  require("wpf-assistant.backup").create()
+end
+
+function M.backup_report()
+  require("wpf-assistant.backup").report()
+end
+
+-- ==================== 模板 / 脚本 / 依赖诊断 / 指南（Phase 2） ====================
+
+function M.templates_open_custom_dir()
+  require("wpf-assistant.custom_templates").open_custom_dir()
+end
+
+function M.templates_reload()
+  local count = require("wpf-assistant.custom_templates").reload()
+  core.info(("用户文本模板已重载（当前 %d 个）"):format(count))
+  return count
+end
+
+function M.scripts_menu()
+  require("wpf-assistant.scripts").menu()
+end
+
+function M.scripts_stop()
+  require("wpf-assistant.scripts").stop()
+end
+
+function M.scripts_status()
+  vim.notify(require("wpf-assistant.scripts").status(), vim.log.levels.INFO)
+end
+
+function M.package_doctor()
+  require("wpf-assistant.packages").doctor()
+end
+
+function M.package_sync()
+  require("wpf-assistant.packages").sync()
+end
+
+function M.show_guide()
+  require("wpf-assistant.guide").guide()
+end
+
+function M.show_reference()
+  require("wpf-assistant.guide").reference()
 end
 
 -- ==================== XAML ====================
@@ -598,6 +680,7 @@ local function keymap_lines(prefix, preset)
   if preset == "compact" then
     return {
       ("- `%sa`  主菜单（低频功能都在这里），`%sh` 离线 WPF/.NET 文档，`%sH` 帮助与命令速查"):format(prefix, prefix, prefix),
+      ("- `%sg`  项目设置（构建预设 / 运行配置 / SDK / 备份 / 向导）"):format(prefix),
       ("- `%sp`  新建项目，`%so`  打开项目"):format(prefix, prefix),
       ("- `%sb`  构建，`%sr`  运行，`%sl`  运行输出，`%sw`  热重载（dotnet watch）"):format(prefix, prefix, prefix, prefix),
       ("- `%sD`  XAML 设计器，`%se`  编辑/选择 XAML，`%ss`  控件绑定（Command/事件）"):format(prefix, prefix, prefix),
@@ -629,7 +712,7 @@ local function keymap_lines(prefix, preset)
     ("- `%sS`  选择启动项目，`%sU` 加入解决方案，`%si` 工程信息，`%so` 选择项目文件"):format(prefix, prefix, prefix, prefix),
     ("- `%sx`  用设计器打开当前 XAML，`%sD` 环境诊断，`%sH` 最近任务，`%sh` 本帮助"):format(prefix, prefix, prefix, prefix),
     ("- `%sX`  启动调试，`%sY` 附加到进程，`%sZ` 调试状态/环境准备"):format(prefix, prefix, prefix),
-    ("- `%sL`  C# LSP 状态，`%sF` 生成文档，`%sQ` NuGet 包管理"):format(prefix, prefix, prefix),
+    ("- `%sL`  C# LSP 状态，`%sF` 生成文档，`%sQ` NuGet 包管理，`%sE` 项目设置"):format(prefix, prefix, prefix, prefix),
   }
 end
 
@@ -638,6 +721,12 @@ local function command_lines()
     "| 命令 | 说明 |",
     "| --- | --- |",
     "| `:WpfAssistant` | 主菜单 |",
+    "| `:WpfSettings` | 项目设置菜单（概览/预设/运行配置/SDK/备份/向导） |",
+    "| `:WpfWizard` | 项目创建向导（模板/目录/解决方案/测试/SDK/预设一体） |",
+    "| `:WpfBuildPreset [name]` | 应用/管理命名构建预设（经 build_manager 走 argv，无 shell） |",
+    "| `:WpfProfiles [name]` | 应用/管理命名运行配置（程序参数与环境变量） |",
+    "| `:WpfSelectSdk` | 列出 dotnet SDK 并钉到 global.json（保留其它字段） |",
+    "| `:WpfBackup` | 备份 csproj/sln/slnx/global.json（时间戳唯一目录，只增不改） |",
     "| `:WpfNewProject [name] [template]` | 新建 .NET/WPF 项目（模板：wpf_app, mvvm, classlib, console, xunit） |",
     "| `:WpfOpenProject [path]` | 打开解决方案/项目文件（无参数则选择） |",
     "| `:WpfSelectProject` | 选择启动项目 |",
@@ -669,6 +758,11 @@ local function command_lines()
     "| `:WpfListPackages` / `:WpfAddPackage [pkg] [ver]` | 依赖清单 / 添加包 |",
     "| `:WpfUpdatePackage [pkg]` / `:WpfRemovePackage [pkg]` | 升级到最新 / 移除包 |",
     "| `:WpfNuGet` | NuGet 包管理菜单 |",
+    "| `:WpfPackageDoctor` | 依赖健康诊断（缺还原/引用对照，只读） |",
+    "| `:WpfPackageSync` | 同步还原依赖（dotnet restore） |",
+    "| `:WpfScripts` / `:WpfScriptsStop` / `:WpfScriptsStatus` | 项目脚本列出-编辑-确认执行 / 停止（清理进程树）/ 状态 |",
+    "| `:WpfTemplatesOpenCustomDir` / `:WpfTemplatesReload` | 打开用户文本模板目录 / 重载（纯文本占位符替换，不执行模板） |",
+    "| `:WpfGuide` / `:WpfReference` | 工作流指南 / 命令与特性速查 |",
     "| `:WpfDoctor` | 环境诊断 |",
     "| `:WpfSetup` / `:WpfRepair` | 安装缺失工具 / 修复 |",
     "| `:WpfSdkList` / `:WpfSdkInstall 10` | 列出 / 安装 SDK |",
@@ -688,6 +782,11 @@ function M.show_commands()
   }
   vim.list_extend(lines, command_lines())
   ui.scratch("WpfAssistant://commands", lines)
+end
+
+--- 供 guide.lua / WpfReference 复用命令总表
+function M.get_command_lines()
+  return command_lines()
 end
 
 function M.show_help()

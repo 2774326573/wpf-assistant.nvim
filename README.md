@@ -44,6 +44,59 @@ No host configuration is required. Windows provisioning uses winget, dotnet glob
 - **Legacy project support** — SDK-style projects pick up new files via globbing; classic
   `.csproj` files get explicit `ItemGroup` entries.
 
+### Phase 1 — project settings (Qt parity)
+
+- **`WpfSettings` (`<leader>wg`)** — one cohesive settings menu: overview of the current
+  project's build target / configuration / presets / SDK pin / backups, plus every action below.
+- **`WpfWizard`** — integrated creation: template → name → directory → `src`/`flat` layout →
+  solution → xUnit tests → optionally create default build preset + run profile and pin an SDK
+  into the new project's `global.json`.
+- **`WpfBuildPreset [name]` / `WpfProfiles [name]`** — persistent, per-project named build
+  presets (configuration, target kind, extra args like `-p:Platform=x64`, env vars) and run
+  profiles (program args, env vars) with create/select/edit/delete and an active slot. Applying
+  goes through `build_manager`, which assembles an **argv array handed straight to `jobstart`
+  — no shell is involved**. Quoted args (`-p:X="a b"`, `"C:\Program Files\app.exe"`) and empty
+  args round-trip losslessly in the edit forms.
+- **`WpfSelectSdk`** — lists `dotnet --list-sdks` and pins the chosen version into the project
+  root `global.json`; existing `rollForward` / `allowPrerelease` and any other top-level fields
+  are preserved, an unparseable file is never overwritten, and the write is atomic
+  (temp-file + rename).
+- **`WpfBackup`** — copies `*.csproj` / `*.sln` / `*.slnx` / `global.json` to
+  `<root>/.wpf-backup/<YYYYMMDD-HHMMSS>[-n]/`, preserving relative layout. Backups are
+  **append-only**: a same-second backup gets a unique suffix, sources are never moved or
+  deleted, a fully failed copy rolls back its empty directory, and the directory is excluded
+  from all project scans/discovery. `WpfSettings` lists past backups; the copy-failure path is
+  reported as a failure.
+
+### Phase 2 — templates, scripts, dependency health (Qt parity)
+
+- **User text templates** — `:WpfTemplatesOpenCustomDir` opens (and seeds with a README) the
+  template directory — project-local `.wpf-templates/` wins over the global
+  `stdpath("data")/wpf-assistant/templates`. `:WpfTemplatesReload` rescans. Files are named
+  `<kind>.<ext>` (`window.xaml`, `usercontrol.xaml`, `page.xaml`, `resource_dictionary.xaml`,
+  `view.xaml`, `class.cs`, `view_model.cs`) and are used by `:WpfNewXaml` / `:WpfNewClass`
+  (and MVVM ViewModel generation) ahead of the built-ins, which always remain the fallback.
+  Substitution is **literal text only** — `{{CLASS}}`/`{{NAME}}`, `{{NAMESPACE}}`,
+  `{{FILE_NAME}}`, `{{DATE}}`, `{{YEAR}}` plus extra vars like `{{VIEW}}`; unknown placeholders
+  stay untouched. **Template content is never interpreted or executed.**
+- **`WpfPackageDoctor`** — read-only dependency report per `.csproj`: missing
+  `obj/project.assets.json` (needs restore), `PackageReference`s that don't appear in
+  `dotnet list package` output, legacy `packages.config` / `nuget.config` notes.
+- **`WpfPackageSync`** — runs `dotnet restore` for the remembered build target via
+  `build_manager.restore()`.
+- **`WpfScripts` / `WpfScriptsStop` / `WpfScriptsStatus`** — discovers project scripts
+  (`ps1`, `cmd`, `bat`, `sh`, `py` by default, `scripts.extensions` configurable), offers
+  edit / copy-path / status, and executes **only after an explicit per-run confirmation**
+  showing the full command. Execution builds an extension-specific argv (PowerShell `-File`
+  without `-ExecutionPolicy Bypass`, `cmd /c` for space-free/metacharacter-free batch paths
+  only, `sh`, `python`) — no shell string — runs in the managed terminal split with a
+  **bounded timeout** (`scripts.timeout`, default 300 s). Stop and timeout termination wait
+  (bounded) for `taskkill /T /F` to clean up the whole process tree before stopping the job, `VimLeavePre` cleans up on exit, and
+  nothing is ever executed automatically. Only one script runs at a time.
+- **`WpfGuide` / `WpfReference`** — workflow guide and a command/feature cheat sheet that also
+  collects the event/Command checks (`:WpfEvents`, `:WpfCheckEvents`, …), designer/XAML entries
+  and the debug menu shortcuts.
+
 ## Requirements
 
 | Requirement | Needed | Notes |
@@ -143,6 +196,14 @@ require("wpf-assistant").setup({
   },
   documentation = { enabled = true, output_dir = "docs", default_type = "project_doc" },
   packages = { include_transitive = false },
+  templates = {
+    custom_dir = nil, -- default stdpath("data")/wpf-assistant/templates
+    project_dirname = ".wpf-templates", -- per-project override, wins over custom_dir
+  },
+  scripts = {
+    timeout = 300, -- seconds; hard limit, the process tree is killed on expiry
+    extensions = { "ps1", "cmd", "bat", "sh", "py" },
+  },
   enable_default_keymaps = true,
   keymaps = { prefix = "<leader>w", preset = "compact" }, -- compact | full | minimal
 })
@@ -163,6 +224,7 @@ High-frequency actions are direct; everything else lives in the `<leader>wa` mai
 | Key | Action |
 | --- | --- |
 | `<leader>wa` | main menu |
+| `<leader>wg` | project settings menu (presets / run profiles / SDK / backups / wizard) |
 | `<leader>wp` | new project |
 | `<leader>wo` | open project (recent history + async directory search + browse) |
 | `<leader>wb` | build (Debug) |
@@ -234,6 +296,11 @@ cheat sheet lives on `<leader>wH` / `:WpfCommands`.
 `:WpfAddPackage [package] [version]`, `:WpfUpdatePackage [package]`,
 `:WpfRemovePackage [package]`, `:WpfNuGet`.
 
+Phase 1 / Phase 2 additions: `:WpfSettings`, `:WpfWizard`, `:WpfBuildPreset [name]`,
+`:WpfProfiles [name]`, `:WpfSelectSdk`, `:WpfBackup`, `:WpfGuide`, `:WpfReference`,
+`:WpfTemplatesOpenCustomDir`, `:WpfTemplatesReload`, `:WpfScripts`, `:WpfScriptsStop`,
+`:WpfScriptsStatus`, `:WpfPackageDoctor`, `:WpfPackageSync`.
+
 ## Typical workflow
 
 ```vim
@@ -254,7 +321,9 @@ cheat sheet lives on `<leader>wH` / `:WpfCommands`.
 ## Implementation notes
 
 - Modules: `config`, `system`, `core`, `templates`, `file_manager`, `project_manager`,
-  `build_manager`, `designer`, `debug`, `lsp`, `docs`, `packages`, `history`, `ui`, `doctor`.
+  `build_manager`, `designer`, `debug`, `lsp`, `docs`, `packages`, `history`, `ui`, `doctor`,
+  plus Phase 1/2: `presets` (build presets & run profiles), `sdk`, `backup`, `settings`,
+  `custom_templates`, `scripts`, `guide`.
 - Debugging resolves the launch executable with
   `dotnet msbuild <csproj> -getProperty:TargetPath -p:Configuration=<config>`, so custom
   `OutputPath` layouts work too; an apphost `.exe` next to the `.dll` wins, otherwise the
@@ -279,6 +348,26 @@ cheat sheet lives on `<leader>wH` / `:WpfCommands`.
 ### Neovim Widget Manager (`:WpfWidgets`)
 ![WPF Widgets Manager](docs/images/nvim-wpf-widgets.png)
 
+## Security model & limitations
+
+- **No shell** — build / package / script / run invocations are argv arrays handed straight to
+  `jobstart`; user input never reaches a shell string.
+- **Scripts never run automatically** — `:WpfScripts` only lists files; each execution requires
+  an explicit confirmation showing the full command, runs under a hard timeout
+  (`scripts.timeout`), and stop/timeout/Neovim-exit terminate the whole process tree.
+- **Templates are inert text** — placeholders are substituted literally; template bodies are
+  never evaluated (no Lua/Vimscript), unknown placeholders stay verbatim, and the built-in
+  templates remain the fallback.
+- **`WpfSelectSdk` is surgical** — only `sdk.version` in `global.json` changes; all other
+  fields survive, and an unparseable file is never overwritten.
+- **`WpfBackup` is append-only** — sources and earlier backups are never moved, overwritten or
+  deleted; `.wpf-backup/` is excluded from scans and project discovery.
+- **`WpfPackageDoctor` is read-only**; `WpfPackageSync` only runs `dotnet restore` for the
+  remembered build target.
+- The plugin downloads nothing; script/package features need `dotnet` / `powershell` / `python`
+  already on PATH. Legacy `packages.config` projects are flagged by the doctor but the
+  PackageReference commands may not apply to them.
+
 ## Testing
 
 Run from the plugin directory:
@@ -287,7 +376,15 @@ Run from the plugin directory:
 nvim --headless -n -i NONE -u tests/minimal_init.lua -c "lua dofile('tests/run.lua')"
 nvim --headless -u NONE -i NONE -n -l scripts/qt_parity_test.lua
 nvim --headless -u NONE -i NONE -n -l scripts/environment_test.lua
+nvim --headless -u NONE -i NONE -n -l scripts/phase1_settings_test.lua
+nvim --headless -u NONE -i NONE -n -l scripts/phase2_test.lua
 ```
+
+`phase1_settings_test.lua` and `phase2_test.lua` are fully stubbed (no `dotnet`, no shell, no
+script execution) and cover the Phase 1/2 surfaces: preset/profile CRUD + argv/env pass-through,
+`global.json` field preservation, append-only backups, custom-template substitution and
+built-in fallback, script discovery/argv/stop (process-tree cleanup via `taskkill /T /F`),
+package doctor diffing, and the guide/reference buffers.
 
 Latest verification (2026-12-21):
 - `tests/run.lua`: **14 passed, 0 failed** (covers `property_dropdown`, `widget_panel`, `designer.select`, `lextudio._should_skip_dll`)

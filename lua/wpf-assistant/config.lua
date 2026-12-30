@@ -89,6 +89,16 @@ local defaults = {
   packages = {
     include_transitive = false,
   },
+  -- 用户文本模板（WpfTemplatesOpenCustomDir / WpfTemplatesReload；纯文本占位符替换，不执行模板）
+  templates = {
+    custom_dir = nil, -- 默认 stdpath("data")/wpf-assistant/templates
+    project_dirname = ".wpf-templates", -- 项目内模板目录（优先于全局目录）
+  },
+  -- 项目脚本（WpfScripts；仅显式确认后执行，无 shell，超时强停并清理进程树）
+  scripts = {
+    timeout = 300, -- 秒
+    extensions = { "ps1", "cmd", "bat", "sh", "py" },
+  },
   enable_default_keymaps = true,
   keymaps = {
     -- 键位前缀，默认沿用 <leader>w；与 LazyVim 窗口组冲突时可整体挪走

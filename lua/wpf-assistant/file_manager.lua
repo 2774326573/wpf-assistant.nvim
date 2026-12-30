@@ -264,7 +264,11 @@ function M.new_xaml(kind_name, name, opts)
     vm_namespace = M.namespace_for(vm_path, project)
   end
 
-  local ok, err = system.write_file(xaml_path, templates.xaml(kind_name, class, namespace))
+  local custom_templates = require("wpf-assistant.custom_templates")
+  local ok, err = system.write_file(
+    xaml_path,
+    custom_templates.render(kind_name, class, namespace) or templates.xaml(kind_name, class, namespace)
+  )
   if not ok then
     core.error(("写入 %s 失败：%s"):format(xaml_path, tostring(err)))
     return nil
@@ -297,7 +301,9 @@ function M.new_xaml(kind_name, name, opts)
 
   if is_view and view_model_class then
     if not system.is_file(vm_path) then
-      local vm_ok, vm_err = system.write_file(vm_path, templates.view_model(view_model_class, vm_namespace))
+      local vm_content = custom_templates.render("view_model", view_model_class, vm_namespace, { extra = { VIEW = class } })
+        or templates.view_model(view_model_class, vm_namespace)
+      local vm_ok, vm_err = system.write_file(vm_path, vm_content)
       if vm_ok then
         entries[#entries + 1] = {
           kind = "class",
@@ -342,7 +348,11 @@ function M.new_class(name, opts)
     return path
   end
 
-  local ok, err = system.write_file(path, templates.csharp_class(class, namespace))
+  local ok, err = system.write_file(
+    path,
+    require("wpf-assistant.custom_templates").render("class", class, namespace)
+      or templates.csharp_class(class, namespace)
+  )
   if not ok then
     core.error(("写入 %s 失败：%s"):format(path, tostring(err)))
     return nil

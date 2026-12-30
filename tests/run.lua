@@ -50,6 +50,14 @@ check('required modules exist', function()
     'wpf-assistant.core',
     'wpf-assistant.history',
     'wpf-assistant.file_manager',
+    'wpf-assistant.presets',
+    'wpf-assistant.sdk',
+    'wpf-assistant.backup',
+    'wpf-assistant.settings',
+    'wpf-assistant.custom_templates',
+    'wpf-assistant.scripts',
+    'wpf-assistant.packages',
+    'wpf-assistant.guide',
   }) do
     local ok, mod = pcall(require, name)
     if not ok then
@@ -69,6 +77,9 @@ check('registered commands resolve to real functions', function()
     'WpfAssistant', 'WpfBuild', 'WpfRun', 'WpfConfiguration', 'WpfSelectBuildMode', 'WpfConnect',
     'WpfEvents', 'WpfCheckEvents', 'WpfDisconnect', 'WpfJumpToHandler', 'WpfLocateControl',
     'WpfDebug', 'WpfDebugAttach',
+    'WpfSettings', 'WpfWizard', 'WpfBuildPreset', 'WpfProfiles', 'WpfSelectSdk', 'WpfBackup',
+    'WpfGuide', 'WpfReference', 'WpfTemplatesOpenCustomDir', 'WpfTemplatesReload',
+    'WpfScripts', 'WpfScriptsStop', 'WpfScriptsStatus', 'WpfPackageDoctor', 'WpfPackageSync',
   }) do
     if not defined[name] then
       error('user command is not registered: ' .. name)

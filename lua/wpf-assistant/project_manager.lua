@@ -351,6 +351,94 @@ function M.new_project_interactive()
   end)
 end
 
+--- 项目创建向导（WpfWizard）：模板/项目名/目录/布局/解决方案/测试一体化，
+--- 创建后可选默认构建预设 + 运行配置，以及 SDK 钉版（写入新项目根的 global.json）
+function M.wizard()
+  local names = M.template_names()
+  local labels = {}
+  for index, template_name in ipairs(names) do
+    labels[index] = ("%s — %s"):format(template_name, M.templates[template_name].label)
+  end
+  vim.ui.select(labels, { prompt = "向导 · 选择项目模板：" }, function(_, index)
+    if not index then
+      return
+    end
+    local template_name = names[index]
+    vim.ui.input({ prompt = "项目名：", default = "MyWpfApp" }, function(name)
+      if not name or name == "" then
+        return
+      end
+      vim.ui.input({ prompt = "父目录：", default = vim.fn.getcwd(), completion = "dir" }, function(dir)
+        if not dir or dir == "" then
+          return
+        end
+        vim.ui.select({ "src 布局（推荐）", "flat 布局" }, { prompt = "目录布局：" }, function(layout_choice)
+          if not layout_choice then
+            return
+          end
+          vim.ui.select({ "是（推荐）", "否" }, { prompt = "创建解决方案 .sln 并把项目加入？" }, function(sln_choice)
+            if not sln_choice then
+              return
+            end
+            vim.ui.select({ "否", "是" }, { prompt = "同时创建 xUnit 测试项目？" }, function(tests_choice)
+              if not tests_choice then
+                return
+              end
+              vim.ui.select(
+                { "跳过（稍后 WpfSettings）", "默认预设 + 运行配置", "选择 SDK 钉版", "预设/运行配置 + SDK" },
+                { prompt = "创建后继续设置：" },
+                function(followup_choice)
+                  if not followup_choice then
+                    return
+                  end
+                  require("wpf-assistant.async").wrap(function()
+                    local project = M.new_project(name, template_name, {
+                      dir = dir,
+                      layout = layout_choice == "flat 布局" and "flat" or "src",
+                      solution = sln_choice == "是（推荐）",
+                      tests = tests_choice == "是",
+                    })
+                    if not project then
+                      return
+                    end
+                    local parent = vim.fs.normalize((vim.fn.fnamemodify(dir, ":p"):gsub("[/\\]$", "")))
+                    M.wizard_followup(vim.fs.joinpath(parent, name), followup_choice)
+                  end)()
+                end
+              )
+            end)
+          end)
+        end)
+      end)
+    end)
+  end)
+end
+
+--- 向导后半段：新工程就位后在新根上创建预设/运行配置与 SDK 钉版（便于测试单独驱动）
+--- @param root string 新项目根
+--- @param choice string 用户在向导最后一步的选择
+function M.wizard_followup(root, choice)
+  choice = type(choice) == "string" and choice or ""
+  local core = require("wpf-assistant.core")
+  local presets = require("wpf-assistant.presets")
+  local sdk = require("wpf-assistant.sdk")
+
+  core.set_project_root(root)
+  if choice:match("预设") then
+    local target_kind = core.solution(root) and "solution" or nil
+    local preset_ok = presets.save_preset("default", { target_kind = target_kind })
+    local profile_ok = presets.save_profile("default", {})
+    if preset_ok and profile_ok then
+      presets.set_active_preset(preset_ok)
+      presets.set_active_profile(profile_ok)
+      core.info("已创建并激活默认构建预设与运行配置（WpfSettings 里可改）")
+    end
+  end
+  if choice:match("SDK") then
+    sdk.select()
+  end
+end
+
 local uv = vim.uv or vim.loop
 local active_discovery_cancel = nil
 local discovery_cache = {}
@@ -373,6 +461,7 @@ local ignored_scan_dirs = {
   ["node_modules"] = true,
   ["packages"] = true,
   ["testresults"] = true,
+  [".wpf-backup"] = true,
   [".venv"] = true,
   ["venv"] = true,
   ["3rdparty"] = true,
